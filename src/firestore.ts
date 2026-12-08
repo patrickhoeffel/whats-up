@@ -1,3 +1,4 @@
+import { normalizeOrder } from "./order.ts";
 import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin/app";
 import type { ServiceAccount } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
@@ -30,7 +31,7 @@ export function createFirestoreStore(): Store {
     await firestore.runTransaction(async (tx) => {
       const current = await tx.get(metaRef);
       if (current.exists) return;
-      tx.set(metaRef, { version: 1, revision: initial.revision });
+      tx.set(metaRef, { version: 1, revision: initial.revision, viewerOrders: initial.viewerOrders });
       for (const person of initial.people) tx.set(firestore.doc(personPath(person.id)), personDocument(person));
     });
   }
@@ -47,6 +48,7 @@ export function createFirestoreStore(): Store {
       version: 1,
       revision: meta.get("revision"),
       people: snaps.map((snap) => snap.data()),
+      viewerOrders: meta.get("viewerOrders") ?? {},
     });
   }
 
@@ -72,15 +74,38 @@ export function createFirestoreStore(): Store {
           version: 1,
           revision: meta.get("revision"),
           people: snaps.map((snap) => snap.data()),
+          viewerOrders: meta.get("viewerOrders") ?? {},
         });
         const draft = structuredClone(data);
         mutator(draft);
         draft.revision += 1;
         const validated = validateStored(draft);
-        tx.set(metaRef, { version: 1, revision: validated.revision });
+        tx.set(metaRef, { version: 1, revision: validated.revision, viewerOrders: validated.viewerOrders });
         for (const person of validated.people) tx.set(firestore.doc(personPath(person.id)), personDocument(person));
         return toPublic(validated);
       });
+    },
+    async getViewerOrder(accountKey) {
+      const data = await readStored();
+      return data.viewerOrders[accountKey] ?? null;
+    },
+    async setViewerOrder(accountKey, order) {
+      const saved = normalizeOrder(order);
+      await ensureSeeded();
+      const firestore = database();
+      const metaRef = firestore.doc(META_PATH);
+      await firestore.runTransaction(async (tx) => {
+        const meta = await tx.get(metaRef);
+        const current = meta.get("viewerOrders");
+        const viewerOrders = current && typeof current === "object" ? { ...(current as Record<string, string[]>) } : {};
+        viewerOrders[accountKey] = saved;
+        tx.set(
+          metaRef,
+          { version: meta.get("version") ?? 1, revision: meta.get("revision") ?? 1, viewerOrders },
+          { merge: true },
+        );
+      });
+      return saved;
     },
   };
 }

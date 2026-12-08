@@ -72,6 +72,8 @@ export type StoredHousehold = {
   version: 1;
   revision: number;
   people: StoredPerson[];
+  /** Bar order for each Google account (sub). Not the order other people see. */
+  viewerOrders: Record<string, string[]>;
 };
 
 export type Household = {

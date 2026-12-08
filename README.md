@@ -94,6 +94,12 @@ Set these where the process runs. On Cloud Run, the workflow reads them from Git
 
 Locally, export the same variables in the shell, or leave them unset and use the browser shortcut.
 
+## Your order
+
+Tap **Edit order**, then drag a bar by its handle. **Done** leaves edit mode. Outside edit mode, a drag does not reorder the bars. The gesture uses pointer events, so it works with a finger in portrait.
+
+The order is yours, not the household's. On a browser without Google sign-in it is saved on that device (`localStorage` key `whatsup-viewer-order-v1`, under `device`). After you sign in with Google, the same book keeps an entry for that account, and the server stores it under your Google account id in `viewerOrders`. Other people still see their own order. A reorder does not change the shared status revision.
+
 ## Cloud Run
 
 `.github/workflows/deploy.yml` builds and tests on every push to `main`. It deploys only when the repository variable `GCP_PROJECT_ID` is set. Until then the deploy job is skipped. Nothing in the workflow is a real project id or credential.

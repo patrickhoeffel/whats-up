@@ -1,8 +1,10 @@
+import { applyPersonOrder, normalizeOrder } from "../order.ts";
 import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk } from "../schedule.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
 import type { DayEvent, Household, Interruptibility, Person, Preset } from "../types.ts";
 
 const DEVICE_KEY = "household-device-v1";
+const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
 const SWATCHES = ["#1a4a58", "#7c3a45", "#245743", "#7a4e16", "#243856", "#5c3d55", "#3f5e62", "#6b3f2a"];
 
 const INTERRUPT: Record<Interruptibility, { label: string; short: string }> = {
@@ -42,10 +44,15 @@ type SessionInfo = {
   personId: string | null;
   mode: "google" | "dev" | null;
   email: string | null;
+  accountKey: string | null;
   people: Array<{ id: string; name: string }>;
 };
 
-let session: SessionInfo = { oauthConfigured: false, personId: null, mode: null, email: null, people: [] };
+let session: SessionInfo = { oauthConfigured: false, personId: null, mode: null, email: null, accountKey: null, people: [] };
+let viewerOrder: string[] | null = null;
+let editingOrder = false;
+let dragId: string | null = null;
+let dragPointer: number | null = null;
 
 app.addEventListener("click", onClick);
 app.addEventListener("change", onChange);
@@ -54,12 +61,17 @@ app.addEventListener("submit", onSubmit);
 app.addEventListener("focusout", () => {
   if (!rendering) flushDebounce();
 });
+app.addEventListener("pointerdown", onPointerDown);
+app.addEventListener("pointermove", onPointerMove);
+app.addEventListener("pointerup", onPointerUp);
+app.addEventListener("pointercancel", onPointerUp);
 
 void boot();
 
 async function boot(): Promise<void> {
   try {
     session = await api<SessionInfo>("/api/session");
+    await loadViewerOrder();
     const authError = new URLSearchParams(location.search).get("auth");
     if (authError) {
       banner = authMessage(authError);
@@ -92,6 +104,105 @@ async function refreshBoard(): Promise<void> {
   render();
   const me = next.people.find((person) => person.id === session.personId);
   if (me && (me.hasCalendar || me.calendarConnected)) await refreshCalendar(me.id);
+}
+
+function onPointerDown(event: PointerEvent): void {
+  if (!editingOrder) return;
+  const handle = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-drag-handle]") : null;
+  const bar = handle?.closest<HTMLElement>("[data-person]");
+  if (!handle || !bar?.dataset.person) return;
+  dragId = bar.dataset.person;
+  dragPointer = event.pointerId;
+  handle.setPointerCapture(event.pointerId);
+  bar.classList.add("dragging");
+  event.preventDefault();
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (!dragId || event.pointerId !== dragPointer) return;
+  const board = document.querySelector(".board");
+  const dragging = board?.querySelector<HTMLElement>(`[data-person="${CSS.escape(dragId)}"]`);
+  if (!board || !dragging) return;
+  event.preventDefault();
+  const bars = Array.from(board.querySelectorAll<HTMLElement>(".bar"));
+  let placed = false;
+  for (const bar of bars) {
+    if (bar === dragging) continue;
+    const rect = bar.getBoundingClientRect();
+    if (event.clientY < rect.top + rect.height / 2) {
+      board.insertBefore(dragging, bar);
+      placed = true;
+      break;
+    }
+  }
+  if (!placed) board.appendChild(dragging);
+}
+
+function onPointerUp(event: PointerEvent): void {
+  if (dragPointer === null || event.pointerId !== dragPointer) return;
+  const ids = Array.from(document.querySelectorAll<HTMLElement>(".board .bar"))
+    .map((bar) => bar.dataset.person ?? "")
+    .filter((id) => id.length > 0);
+  document.querySelector(".bar.dragging")?.classList.remove("dragging");
+  dragId = null;
+  dragPointer = null;
+  void persistOrder(ids);
+}
+
+async function loadViewerOrder(): Promise<void> {
+  viewerOrder = localOrder();
+  if (session.mode !== "google" || !session.accountKey) return;
+  try {
+    const remote = await api<{ order: string[] | null }>("/api/me/order");
+    if (remote.order) {
+      viewerOrder = normalizeOrder(remote.order);
+      writeLocalOrder(viewerOrder);
+    }
+  } catch {
+    /* keep the order saved on this device */
+  }
+}
+
+async function persistOrder(ids: string[]): Promise<void> {
+  viewerOrder = writeLocalOrder(ids);
+  if (session.mode !== "google" || !session.accountKey) return;
+  try {
+    await api("/api/me/order", { method: "PUT", body: JSON.stringify({ order: viewerOrder }) });
+  } catch {
+    showBanner("Saved on this phone. It will sync to your Google account when the server can store it.");
+  }
+}
+
+function localOrder(): string[] | null {
+  const book = readOrderBook();
+  if (session.mode === "google" && session.accountKey && book.accounts?.[session.accountKey]) {
+    return normalizeOrder(book.accounts[session.accountKey]);
+  }
+  return book.device ? normalizeOrder(book.device) : null;
+}
+
+function writeLocalOrder(ids: string[]): string[] {
+  const order = normalizeOrder(ids);
+  const book = readOrderBook();
+  if (session.mode === "google" && session.accountKey) book.accounts = { ...book.accounts, [session.accountKey]: order };
+  else book.device = order;
+  try {
+    localStorage.setItem(ORDER_BOOK_KEY, JSON.stringify(book));
+  } catch {
+    /* private mode can refuse storage */
+  }
+  return order;
+}
+
+function readOrderBook(): { device?: string[]; accounts?: Record<string, string[]> } {
+  try {
+    const raw = localStorage.getItem(ORDER_BOOK_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as { device?: string[]; accounts?: Record<string, string[]> };
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 function authMessage(code: string): string {
@@ -151,8 +262,9 @@ function view(): string {
     <h1 class="sr-only">Household status</h1>
     ${identityBar()}
     ${offline ? `<p class="offline" role="status">Can't reach the household server.</p>` : ""}
-    <div class="board${open}">
-      ${state.people.map((person) => personBar(person)).join("")}
+    ${editingOrder ? `<p class="who-note">Drag a handle to reorder. Only you see this order.</p>` : ""}
+    <div class="board${open}${editingOrder ? " editing" : ""}">
+      ${applyPersonOrder(state.people, viewerOrder).map((person) => personBar(person)).join("")}
     </div>
     ${banner ? `<p class="toast" role="status">${esc(banner)}</p>` : ""}
   </main>`;
@@ -173,6 +285,7 @@ function identityBar(): string {
       <span>Google sign-in is not set up. This browser is ${esc(session.people.find((person) => person.id === session.personId)?.name || "everyone")}.</span>
       <span class="who-actions">
         ${session.people.map((person) => `<button type="button" data-action="dev-sign-in" data-person-choice="${esc(person.id)}">${esc(person.name)}</button>`).join("")}
+        <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
         <button type="button" data-action="refresh-board">Refresh</button>
       </span>
     </div>`;
@@ -181,6 +294,7 @@ function identityBar(): string {
   return `<div class="who">
     <span>${esc(name)}${session.email ? ` · ${esc(session.email)}` : ""}</span>
     <span class="who-actions">
+      <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
       <button type="button" data-action="refresh-board">Refresh</button>
       <button type="button" data-action="sign-out">Sign out</button>
     </span>
@@ -194,6 +308,7 @@ function personBar(person: Person): string {
   const ink = person.background.image ? "light" : prefersDarkInk(person.background.color) ? "dark" : "light";
   const message = display.message.trim();
   return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(person)}">
+    ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
     <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}">${esc(person.name)}</button>
     ${
       open
@@ -458,6 +573,17 @@ function onClick(event: MouseEvent): void {
     void boot();
     return;
   }
+  if (action === "edit-order") {
+    editingOrder = !editingOrder;
+    if (editingOrder) {
+      expandedId = null;
+      editingPresets = false;
+      editingEventId = null;
+    }
+    render();
+    return;
+  }
+  if (editingOrder && (action === "toggle" || action === "cycle" || action === "collapse")) return;
   if (action === "refresh-board") {
     void refreshBoard().catch((error: unknown) => showBanner(error instanceof Error ? error.message : "Couldn't refresh."));
     return;

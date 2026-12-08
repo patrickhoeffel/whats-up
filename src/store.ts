@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { normalizeOrder } from "./order.ts";
 import type { DayEvent, Household, Person, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
 
@@ -26,6 +27,8 @@ export type Store = {
   getPublic(): Promise<Household>;
   readStored(): Promise<StoredHousehold>;
   update(mutator: (data: StoredHousehold) => void): Promise<Household>;
+  getViewerOrder(accountKey: string): Promise<string[] | null>;
+  setViewerOrder(accountKey: string, order: readonly string[]): Promise<string[]>;
 };
 
 /**
@@ -103,6 +106,25 @@ export function createStore(file: string): Store {
       );
       return run;
     },
+    async getViewerOrder(accountKey) {
+      return load().viewerOrders[accountKey] ?? null;
+    },
+    setViewerOrder(accountKey, order) {
+      const saved = normalizeOrder(order);
+      const run = chain.then(() => {
+        const data = structuredClone(load());
+        data.viewerOrders = { ...data.viewerOrders, [accountKey]: saved };
+        const validated = validateStored(data);
+        cache = validated;
+        writeDisk(file, validated);
+        return saved;
+      });
+      chain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
   };
 }
 
@@ -135,6 +157,7 @@ export function defaultHousehold(): StoredHousehold {
     version: 1,
     revision: 1,
     people: [patrick(), sue(), placeholder("person-3", "Person 3", "#245743", "Home", "available"), placeholder("person-4", "Person 4", "#7a4e16", "Out", "busy")],
+    viewerOrders: {},
   };
 }
 
@@ -295,7 +318,17 @@ export function validateStored(data: unknown): StoredHousehold {
   for (const id of PERSON_IDS) {
     if (!ids.includes(id)) throw new StoreError(`Household file is missing ${id}`);
   }
-  return { version: 1, revision: record.revision, people };
+  return { version: 1, revision: record.revision, people, viewerOrders: validateViewerOrders(record.viewerOrders) };
+}
+
+function validateViewerOrders(value: unknown): Record<string, string[]> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const orders: Record<string, string[]> = {};
+  for (const [key, order] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^[A-Za-z0-9._:-]{1,80}$/.test(key) || !Array.isArray(order)) continue;
+    orders[key] = normalizeOrder(order.filter((id): id is string => typeof id === "string"));
+  }
+  return orders;
 }
 
 function validatePerson(value: unknown): StoredPerson {

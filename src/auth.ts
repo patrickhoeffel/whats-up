@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { googleAuthUrl, oauthConfigured } from "./google.ts";
+import { normalizeOrder } from "./order.ts";
 import { defaultDataFile } from "./store.ts";
 import type { Store } from "./store.ts";
 import { PERSON_IDS } from "./types.ts";
@@ -50,13 +51,46 @@ export async function handleAuth(
   if (url.pathname === "/api/session" && method === "GET") {
     const session = readSession(req);
     const stored = await store.readStored();
+    const signedIn = session ? stored.people.find((person) => person.id === session.personId) : undefined;
     sendJson(res, 200, {
       oauthConfigured: oauthConfigured(),
       personId: session?.personId ?? null,
       mode: session?.mode ?? null,
-      email: session ? stored.people.find((person) => person.id === session.personId)?.googleEmail ?? null : null,
+      email: signedIn?.googleEmail ?? null,
+      accountKey: session?.mode === "google" ? signedIn?.googleSub ?? null : null,
       people: stored.people.map((person) => ({ id: person.id, name: person.name })),
     });
+    return true;
+  }
+
+  if (url.pathname === "/api/me/order" && (method === "GET" || method === "PUT")) {
+    const session = readSession(req);
+    const stored = await store.readStored();
+    const signedIn = session ? stored.people.find((person) => person.id === session.personId) : undefined;
+    const accountKey = session?.mode === "google" ? signedIn?.googleSub ?? null : null;
+    if (!accountKey) {
+      if (method === "PUT") {
+        sendJson(res, 200, { order: null, saved: false });
+        return true;
+      }
+      sendJson(res, 200, { order: null });
+      return true;
+    }
+    if (method === "GET") {
+      sendJson(res, 200, { order: await store.getViewerOrder(accountKey) });
+      return true;
+    }
+    const body = await readJson(req);
+    const raw = body && typeof body === "object" && "order" in body ? (body as { order?: unknown }).order : null;
+    if (!Array.isArray(raw)) {
+      sendJson(res, 400, { error: "Order must be a list of people." });
+      return true;
+    }
+    const order = await store.setViewerOrder(
+      accountKey,
+      normalizeOrder(raw.filter((id): id is string => typeof id === "string")),
+    );
+    sendJson(res, 200, { order, saved: true });
     return true;
   }
 
