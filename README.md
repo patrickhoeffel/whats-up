@@ -96,7 +96,11 @@ Locally, export the same variables in the shell, or leave them unset and use the
 
 ## Your order
 
-Tap **Edit order**, then drag a bar by its handle. **Done** leaves edit mode. Outside edit mode, a drag does not reorder the bars. The gesture uses pointer events, so it works with a finger in portrait.
+Press and hold **your own** bar to set your status. After a short hold, that bar shows your presets. Tap one to apply it. **Done** closes that edit. A hold does not start on someone else's bar. If your finger moves before the hold finishes, it stays a normal tap or scroll.
+
+**Edit order** is separate. Tap it, then drag a handle. **Done** leaves that mode. A drag outside Edit order does not reorder the bars, so it does not fight the press-and-hold.
+
+Each person has **Others can set my status** on their own bar. If that is off, another person cannot change their message, interruptibility, or presets-as-status. They can still look at the day. The person can always change their own status. The switch itself is only theirs. On a browser that has not chosen who it is, the board can still edit status. Once this browser is a specific person, or you are signed in with Google, the switch applies.
 
 The order is yours, not the household's. On a browser without Google sign-in it is saved on that device (`localStorage` key `whatsup-viewer-order-v1`, under `device`). After you sign in with Google, the same book keeps an entry for that account, and the server stores it under your Google account id in `viewerOrders`. Other people still see their own order. A reorder does not change the shared status revision.
 

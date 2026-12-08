@@ -137,6 +137,7 @@ export function toPublic(data: StoredHousehold): Household {
       message: person.message,
       interruptibility: person.interruptibility,
       followCalendar: person.followCalendar,
+      allowOthersToSetStatus: person.allowOthersToSetStatus,
       background: { color: person.background.color, image: person.background.image },
       presets: person.presets.map((preset) => ({ ...preset })),
       events: person.events.map((event) => ({ ...event })),
@@ -168,6 +169,7 @@ function patrick(): StoredPerson {
     message: "At my desk",
     interruptibility: "available",
     followCalendar: false,
+    allowOthersToSetStatus: true,
     background: { color: "#1a4a58", image: null },
     presets: [
       preset("patrick-desk", "At my desk", "At my desk", "available"),
@@ -195,6 +197,7 @@ function sue(): StoredPerson {
     message: "In the basement office",
     interruptibility: "busy",
     followCalendar: false,
+    allowOthersToSetStatus: true,
     background: { color: "#7c3a45", image: null },
     presets: [
       preset("sue-office", "In the office", "In the basement office", "busy"),
@@ -228,6 +231,7 @@ function placeholder(
     message,
     interruptibility,
     followCalendar: false,
+    allowOthersToSetStatus: true,
     background: { color, image: null },
     presets: [
       preset(`${id}-home`, "Home", "Home", "available"),
@@ -342,6 +346,8 @@ function validatePerson(value: unknown): StoredPerson {
   const interruptibility = interruptField(person.interruptibility);
   if (!interruptibility) throw new StoreError("Interruptibility is invalid");
   if (typeof person.followCalendar !== "boolean") throw new StoreError("followCalendar is invalid");
+  const allowOthersToSetStatus = person.allowOthersToSetStatus === undefined ? true : person.allowOthersToSetStatus;
+  if (typeof allowOthersToSetStatus !== "boolean") throw new StoreError("allowOthersToSetStatus is invalid");
   const background = backgroundField(person.background);
   if (!background) throw new StoreError("Background is invalid");
   if (!Array.isArray(person.presets) || person.presets.length > 8) throw new StoreError("Presets are invalid");
@@ -380,6 +386,7 @@ function validatePerson(value: unknown): StoredPerson {
     message,
     interruptibility,
     followCalendar: person.followCalendar,
+    allowOthersToSetStatus,
     background,
     presets,
     events,

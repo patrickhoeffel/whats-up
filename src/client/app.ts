@@ -53,6 +53,12 @@ let viewerOrder: string[] | null = null;
 let editingOrder = false;
 let dragId: string | null = null;
 let dragPointer: number | null = null;
+let statusEditId: string | null = null;
+let holdTimer = 0;
+let holdPointer: number | null = null;
+let holdStartX = 0;
+let holdStartY = 0;
+let suppressClick = false;
 
 app.addEventListener("click", onClick);
 app.addEventListener("change", onChange);
@@ -107,18 +113,41 @@ async function refreshBoard(): Promise<void> {
 }
 
 function onPointerDown(event: PointerEvent): void {
-  if (!editingOrder) return;
-  const handle = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-drag-handle]") : null;
-  const bar = handle?.closest<HTMLElement>("[data-person]");
-  if (!handle || !bar?.dataset.person) return;
-  dragId = bar.dataset.person;
-  dragPointer = event.pointerId;
-  handle.setPointerCapture(event.pointerId);
-  bar.classList.add("dragging");
-  event.preventDefault();
+  if (editingOrder) {
+    const handle = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-drag-handle]") : null;
+    const bar = handle?.closest<HTMLElement>("[data-person]");
+    if (!handle || !bar?.dataset.person) return;
+    dragId = bar.dataset.person;
+    dragPointer = event.pointerId;
+    handle.setPointerCapture(event.pointerId);
+    bar.classList.add("dragging");
+    event.preventDefault();
+    return;
+  }
+  if (!(event.target instanceof Element)) return;
+  if (event.target.closest(".status-rail, .panel, .status-edit, .who, [data-drag-handle]")) return;
+  const bar = event.target.closest<HTMLElement>(".bar");
+  if (!bar?.dataset.person || bar.dataset.person !== session.personId) return;
+  holdPointer = event.pointerId;
+  holdStartX = event.clientX;
+  holdStartY = event.clientY;
+  window.clearTimeout(holdTimer);
+  const personId = bar.dataset.person;
+  holdTimer = window.setTimeout(() => {
+    holdTimer = 0;
+    suppressClick = true;
+    statusEditId = personId;
+    expandedId = null;
+    render();
+  }, 450);
 }
 
 function onPointerMove(event: PointerEvent): void {
+  if (holdPointer === event.pointerId) {
+    const dx = event.clientX - holdStartX;
+    const dy = event.clientY - holdStartY;
+    if (dx * dx + dy * dy > 14 * 14) cancelHold();
+  }
   if (!dragId || event.pointerId !== dragPointer) return;
   const board = document.querySelector(".board");
   const dragging = board?.querySelector<HTMLElement>(`[data-person="${CSS.escape(dragId)}"]`);
@@ -138,7 +167,14 @@ function onPointerMove(event: PointerEvent): void {
   if (!placed) board.appendChild(dragging);
 }
 
+function cancelHold(): void {
+  window.clearTimeout(holdTimer);
+  holdTimer = 0;
+  holdPointer = null;
+}
+
 function onPointerUp(event: PointerEvent): void {
+  if (holdPointer === event.pointerId) cancelHold();
   if (dragPointer === null || event.pointerId !== dragPointer) return;
   const ids = Array.from(document.querySelectorAll<HTMLElement>(".board .bar"))
     .map((bar) => bar.dataset.person ?? "")
@@ -213,9 +249,13 @@ function authMessage(code: string): string {
   return "Google sign-in didn't finish.";
 }
 
-function canEdit(person: Person): boolean {
-  if (!session.oauthConfigured) return true;
-  return session.mode === "google" && session.personId === person.id;
+function isSelf(person: Person): boolean {
+  return session.personId === person.id;
+}
+
+function canSetStatus(person: Person): boolean {
+  if (!session.personId) return true;
+  return isSelf(person) || person.allowOthersToSetStatus;
 }
 
 function shouldDeferRender(): boolean {
@@ -263,6 +303,7 @@ function view(): string {
     ${identityBar()}
     ${offline ? `<p class="offline" role="status">Can't reach the household server.</p>` : ""}
     ${editingOrder ? `<p class="who-note">Drag a handle to reorder. Only you see this order.</p>` : ""}
+    ${session.personId && !editingOrder ? `<p class="who-note">Hold your bar, then tap a preset to set your status.</p>` : ""}
     <div class="board${open}${editingOrder ? " editing" : ""}">
       ${applyPersonOrder(state.people, viewerOrder).map((person) => personBar(person)).join("")}
     </div>
@@ -311,10 +352,14 @@ function personBar(person: Person): string {
     ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
     <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}">${esc(person.name)}</button>
     ${
-      open
-        ? canEdit(person)
-          ? panelHtml(person, now)
-          : readOnlyPanel(person, now)
+      statusEditId === person.id
+        ? presetHoldPanel(person)
+        : open
+          ? isSelf(person)
+            ? panelHtml(person, now)
+            : canSetStatus(person)
+              ? othersStatusPanel(person, now)
+              : readOnlyPanel(person, now)
         : `<button class="face" type="button" data-action="toggle" aria-label="${esc(person.name)}: ${esc(message || "No status")}. Show the day">
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
             <p class="message${message ? "" : " empty"}">${esc(message || "Add a status")}</p>
@@ -331,6 +376,7 @@ function panelHtml(person: Person, now: Date): string {
   const hour12 = effectiveHour12();
   const display = displayedStatus(person, now);
   return `<div class="panel">
+    <label class="check"><input data-field="allow-others" type="checkbox" ${person.allowOthersToSetStatus ? "checked" : ""}> <span>Others can set my status</span></label>
     ${
       display.fromCalendar
         ? `<p class="note">The bar is showing “${esc(display.message)}” from the calendar. The saved message is below.</p>`
@@ -388,13 +434,55 @@ function panelHtml(person: Person, now: Date): string {
   </div>`;
 }
 
+function presetHoldPanel(person: Person): string {
+  return `<div class="status-edit">
+    <p class="status-edit-title">Set your status</p>
+    <div class="chips">
+      ${person.presets
+        .map(
+          (preset) =>
+            `<button class="chip" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`,
+        )
+        .join("")}
+    </div>
+    <button class="text-btn" type="button" data-action="close-status-edit">Done</button>
+  </div>`;
+}
+
+function othersStatusPanel(person: Person, now: Date): string {
+  return `<div class="panel">
+    <div class="panel-top">
+      <label class="field grow">Up to
+        <textarea data-field="message" rows="2" maxlength="140">${esc(person.message)}</textarea>
+      </label>
+      <button class="text-btn" type="button" data-action="collapse">Close</button>
+    </div>
+    <div class="picks" role="radiogroup" aria-label="Interruptibility">
+      ${INTERRUPT_ORDER.map((key) => {
+        const selected = person.interruptibility === key;
+        return `<button class="pick" type="button" data-action="pick-interrupt" data-value="${key}" role="radio" aria-checked="${selected ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
+      }).join("")}
+    </div>
+    <div class="chips">
+      ${person.presets
+        .map(
+          (preset) =>
+            `<button class="chip" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`,
+        )
+        .join("")}
+    </div>
+    <p class="hint">${esc(person.name)} allows other people to set this status.</p>
+    ${agendaHtml(person, now, effectiveHour12(), true)}
+  </div>`;
+}
+
 function readOnlyPanel(person: Person, now: Date): string {
   const display = displayedStatus(person, now);
   return `<div class="panel">
     <div class="panel-top"><p class="day-title">${esc(display.message || "No status")}</p><button class="text-btn" type="button" data-action="collapse">Close</button></div>
     <p class="meta">${esc(INTERRUPT[display.interruptibility].label)}</p>
     ${agendaHtml(person, now, effectiveHour12(), true)}
-    <p class="hint">Sign in as ${esc(person.name)} to change this bar.</p>
+    <p class="hint">${esc(person.name)} doesn't allow other people to set their status.</p>
   </div>`;
 }
 
@@ -564,6 +652,15 @@ function calendarHtml(person: Person, hour12: boolean): string {
 
 function onClick(event: MouseEvent): void {
   const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-action]") : null;
+  if (suppressClick) {
+    suppressClick = false;
+    const action = target?.dataset.action;
+    if (action !== "apply-preset" && action !== "close-status-edit") {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+  }
   if (!target || !state) return;
   const action = target.dataset.action;
   const personId = target.closest<HTMLElement>("[data-person]")?.dataset.person;
@@ -574,6 +671,8 @@ function onClick(event: MouseEvent): void {
     return;
   }
   if (action === "edit-order") {
+    cancelHold();
+    statusEditId = null;
     editingOrder = !editingOrder;
     if (editingOrder) {
       expandedId = null;
@@ -637,7 +736,13 @@ function onClick(event: MouseEvent): void {
     render();
     return;
   }
+  if (action === "close-status-edit") {
+    statusEditId = null;
+    render();
+    return;
+  }
   if (action === "cycle") {
+    if (!canSetStatus(person)) return;
     const display = displayedStatus(person, new Date());
     const next = INTERRUPT_ORDER[(INTERRUPT_ORDER.indexOf(display.interruptibility) + 1) % INTERRUPT_ORDER.length] ?? "available";
     if (display.fromCalendar) showBanner("Showing the icon you picked. Calendar follow is off.");
@@ -645,14 +750,17 @@ function onClick(event: MouseEvent): void {
     return;
   }
   if (action === "pick-interrupt") {
+    if (!canSetStatus(person)) return;
     const value = target.dataset.value;
     if (value !== "available" && value !== "busy" && value !== "dnd") return;
     savePatch(person.id, { interruptibility: value, followCalendar: false }, { interruptibility: value, followCalendar: false });
     return;
   }
   if (action === "apply-preset") {
+    if (!canSetStatus(person)) return;
     const preset = person.presets.find((item) => item.id === target.dataset.preset);
     if (!preset) return;
+    statusEditId = null;
     savePatch(
       person.id,
       { message: preset.message, interruptibility: preset.interruptibility, followCalendar: false },
@@ -810,6 +918,10 @@ function onChange(event: Event): void {
       return;
     }
     savePatch(personId, { name }, { name }, false);
+    return;
+  }
+  if (target.dataset.field === "allow-others") {
+    savePatch(personId, { allowOthersToSetStatus: target.checked }, { allowOthersToSetStatus: target.checked });
     return;
   }
   if (target.dataset.field === "follow") {

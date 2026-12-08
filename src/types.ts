@@ -42,6 +42,8 @@ export type Person = {
   message: string;
   interruptibility: Interruptibility;
   followCalendar: boolean;
+  /** When false, only this person can change their message and interruptibility. */
+  allowOthersToSetStatus: boolean;
   background: Background;
   presets: Preset[];
   events: DayEvent[];

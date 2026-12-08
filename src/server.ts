@@ -93,8 +93,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   const refreshMatch = /^\/api\/people\/([a-z0-9-]+)\/calendar\/refresh$/.exec(url.pathname);
 
   if (personMatch && method === "PATCH") {
-    assertEditor(req, personMatch[1] ?? "");
     const body = await readJson(req);
+    await assertPatchAllowed(store, req, personMatch[1] ?? "", body);
     const household = await store.update((data) => {
       const person = mustPerson(data, personMatch[1] ?? "");
       const changed = applyPatch(person, body);
@@ -196,6 +196,10 @@ function applyPatch(person: StoredPerson, body: unknown): boolean {
     person.followCalendar = patch.followCalendar;
     statusChanged = true;
   }
+  if ("allowOthersToSetStatus" in patch) {
+    if (typeof patch.allowOthersToSetStatus !== "boolean") throw new HttpError(400, "allowOthersToSetStatus is invalid");
+    person.allowOthersToSetStatus = patch.allowOthersToSetStatus;
+  }
   if ("background" in patch) {
     const background = backgroundField(patch.background);
     if (!background) throw new HttpError(400, "Background is invalid");
@@ -246,11 +250,38 @@ function assertReader(req: http.IncomingMessage): void {
 }
 
 function assertEditor(req: http.IncomingMessage, personId: string): void {
-  if (!oauthConfigured()) return;
+  if (!oauthConfigured()) {
+    const session = readSession(req);
+    if (session?.mode === "dev" && session.personId !== personId) {
+      throw new HttpError(403, "Only this person can change that.");
+    }
+    return;
+  }
   const session = readSession(req);
   if (!session || session.mode !== "google" || session.personId !== personId) {
     throw new HttpError(403, "Sign in with the Google account for this person to change them.");
   }
+}
+
+const STATUS_FIELDS = new Set(["message", "interruptibility", "followCalendar"]);
+
+function viewerId(req: http.IncomingMessage): string | null {
+  const session = readSession(req);
+  if (!session) return null;
+  if (oauthConfigured()) return session.mode === "google" ? session.personId : null;
+  return session.mode === "dev" ? session.personId : null;
+}
+
+async function assertPatchAllowed(store: Store, req: http.IncomingMessage, personId: string, body: unknown): Promise<void> {
+  if (oauthConfigured() && !readSession(req)) throw new HttpError(401, "Sign in with Google.");
+  const viewer = viewerId(req);
+  if (!viewer || viewer === personId) return;
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Expected an object");
+  const fields = Object.keys(body as Record<string, unknown>);
+  const statusOnly = fields.length > 0 && fields.every((field) => STATUS_FIELDS.has(field));
+  if (!statusOnly) throw new HttpError(403, "Only this person can change that.");
+  const person = (await store.readStored()).people.find((item) => item.id === personId);
+  if (!person?.allowOthersToSetStatus) throw new HttpError(403, "This person doesn't allow others to set their status.");
 }
 
 function clearGoogle(person: StoredPerson): void {
