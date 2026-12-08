@@ -40,6 +40,7 @@ describe("household file", () => {
     );
     assert.equal(first.people[1]?.events.every((event) => event.source === "example"), true);
     assert.equal(JSON.stringify(first).includes("calendarUrl"), false);
+    assert.equal(JSON.stringify(first).includes("googleRefreshToken"), false);
 
     const updated = await store.update((data) => {
       const sue = data.people.find((person) => person.id === "sue");
@@ -54,5 +55,17 @@ describe("household file", () => {
     assert.equal(reopened.people.find((person) => person.id === "sue")?.message, "Upstairs");
     assert.equal(reopened.revision, updated.revision);
     assert.equal(store.kind, "file");
+    await store.update((data) => {
+      const sue = data.people.find((person) => person.id === "sue");
+      if (!sue) throw new Error("missing Sue");
+      sue.googleRefreshToken = "refresh-SECRET";
+      sue.googleEmail = "sue@gmail.com";
+      sue.googleScopes = "openid https://www.googleapis.com/auth/calendar.readonly";
+    });
+    const pub = await store.getPublic();
+    const sue = pub.people.find((person) => person.id === "sue");
+    assert.equal(sue?.googleEmail, "sue@gmail.com");
+    assert.equal(sue?.hasCalendar, true);
+    assert.equal(JSON.stringify(pub).includes("refresh-SECRET"), false);
   });
 });

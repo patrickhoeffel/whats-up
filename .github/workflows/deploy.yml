@@ -63,4 +63,8 @@ jobs:
           env_vars: |-
             DATA_STORE=firestore
             GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }}
+            PUBLIC_BASE_URL=${{ vars.PUBLIC_BASE_URL }}
+            GOOGLE_OAUTH_CLIENT_ID=${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+            GOOGLE_OAUTH_CLIENT_SECRET=${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+            SESSION_SECRET=${{ secrets.SESSION_SECRET }}
           flags: --allow-unauthenticated

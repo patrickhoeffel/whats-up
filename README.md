@@ -51,6 +51,49 @@ Firestore keeps `household/meta` (a revision counter) and one `people/{id}` docu
 
 Do not commit a service account key. `service-account*.json` and `*firebase-adminsdk*.json` are gitignored.
 
+## Google sign-in
+
+Each person signs in with their own Gmail account. That sign-in is also the permission for their Google Calendar and for choosing a background from Google Photos. The server stores the refresh token in the household store and does not send it to the browser.
+
+Nothing polls on a timer. The board loads when you open the page. Calendar reloads when you open the page or tap Refresh. A Google Photos pick checks the picker session only while that choice is in progress, and stops when the photo is saved, you tap Cancel, or you leave the page.
+
+### What works before an OAuth client exists
+
+If `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are unset, Google sign-in, Calendar, and Photos stay off. The page says so and lets this browser pick which person it is. You can still edit status, presets, colors, and a photo from the phone, and you can paste a secret iCal address. That shortcut is not real authentication.
+
+`/api/auth/google/start` answers that sign-in is not configured. It does not invent a client id.
+
+### What to create in Google Cloud
+
+In the same Cloud project (or any project you choose), create an OAuth client of type **Web application**. Do not commit the client id or secret.
+
+Authorized redirect URIs:
+
+- `http://localhost:8787/api/auth/google/callback`
+- `http://127.0.0.1:8787/api/auth/google/callback`
+- `https://<your-cloud-run-host>/api/auth/google/callback`
+
+Scopes to add on the consent screen:
+
+- `openid`
+- `email`
+- `profile`
+- `https://www.googleapis.com/auth/calendar.readonly`
+- `https://www.googleapis.com/auth/photospicker.mediaitems.readonly`
+
+Photos uses the [Google Photos Picker API](https://developers.google.com/photos/picker/guides/get-started-picker), not the Library API. Enable the Photos Picker API and the Google Calendar API. Gmail accounts need an external consent screen. Add the four Google accounts as test users until the app is verified. Calendar and Photos scopes may require Google verification before they work for accounts that are not test users.
+
+Set these where the process runs. On Cloud Run, the workflow reads them from GitHub if you add them. They are empty until you do.
+
+| Name | Kind | What to put |
+| --- | --- | --- |
+| `GOOGLE_OAUTH_CLIENT_ID` | Secret | OAuth web client id |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | Secret | OAuth web client secret |
+| `SESSION_SECRET` | Secret | A long random string that signs the sign-in cookie |
+| `PUBLIC_BASE_URL` | Variable | The origin only, such as `https://<your-cloud-run-host>`, with no path. Must match the redirect URI host. |
+
+Locally, export the same variables in the shell, or leave them unset and use the browser shortcut.
+
 ## Cloud Run
 
 `.github/workflows/deploy.yml` builds and tests on every push to `main`. It deploys only when the repository variable `GCP_PROJECT_ID` is set. Until then the deploy job is skipped. Nothing in the workflow is a real project id or credential.

@@ -50,11 +50,22 @@ export type Person = {
   calendarError: string | null;
   calendarLoadedAt: string | null;
   updatedAt: string | null;
+  /** Gmail address linked to this person. Tokens stay on the server. */
+  googleEmail: string | null;
+  hasCalendar: boolean;
+  hasPhotos: boolean;
 };
 
-/** What the server writes. The secret iCal URL never goes out on the API. */
-export type StoredPerson = Omit<Person, "calendarConnected"> & {
+/** What the server writes. Secrets never go out on the API. */
+export type StoredPerson = Omit<Person, "calendarConnected" | "hasCalendar" | "hasPhotos"> & {
   calendarUrl: string;
+  googleSub: string | null;
+  googleRefreshToken: string | null;
+  googleAccessToken: string | null;
+  googleAccessTokenExpiresAt: string | null;
+  /** Space-separated scopes Google granted. */
+  googleScopes: string;
+  photosPickerSessionId: string | null;
 };
 
 export type StoredHousehold = {

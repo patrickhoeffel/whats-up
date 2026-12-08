@@ -2,6 +2,17 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { handleAuth, readSession } from "./auth.ts";
+import {
+  createPhotoPickerSession,
+  deletePhotoPickerSession,
+  downloadPickedJpeg,
+  fetchPrimaryCalendar,
+  getPhotoPickerSession,
+  listPickedPhoto,
+  oauthConfigured,
+  refreshGoogleAccessToken,
+} from "./google.ts";
 import { isAllowedCalendarRedirect, isAllowedCalendarUrl, occurrencesFromIcs } from "./schedule.ts";
 import type { CalendarOccurrence } from "./schedule.ts";
 import {
@@ -58,6 +69,7 @@ export function createHouseholdServer(options: { publicDir: string; dataFile?: s
 async function handle(req: http.IncomingMessage, res: http.ServerResponse, store: Store, publicDir: string): Promise<void> {
   const url = new URL(req.url || "/", "http://localhost");
   const method = req.method || "GET";
+  if (await handleAuth(req, res, store, url)) return;
 
   if (url.pathname === "/api/health" && method === "GET") {
     sendJson(res, 200, { ok: true, store: store.kind });
@@ -65,6 +77,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   }
 
   if (url.pathname === "/api/household" && method === "GET") {
+    assertReader(req);
     const household = await store.getPublic();
     const since = url.searchParams.get("since");
     if (since !== null && Number(since) === household.revision) {
@@ -80,6 +93,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   const refreshMatch = /^\/api\/people\/([a-z0-9-]+)\/calendar\/refresh$/.exec(url.pathname);
 
   if (personMatch && method === "PATCH") {
+    assertEditor(req, personMatch[1] ?? "");
     const body = await readJson(req);
     const household = await store.update((data) => {
       const person = mustPerson(data, personMatch[1] ?? "");
@@ -91,6 +105,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   }
 
   if (calendarMatch && method === "PUT") {
+    assertEditor(req, calendarMatch[1] ?? "");
     const body = await readJson(req);
     const raw = body && typeof body === "object" && "url" in body ? (body as { url?: unknown }).url : "";
     const calendarUrl = typeof raw === "string" ? raw.trim() : "";
@@ -107,6 +122,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   }
 
   if (calendarMatch && method === "DELETE") {
+    assertEditor(req, calendarMatch[1] ?? "");
     const household = await store.update((data) => {
       const person = mustPerson(data, calendarMatch[1] ?? "");
       person.calendarUrl = "";
@@ -120,7 +136,27 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   }
 
   if (refreshMatch && method === "POST") {
+    assertEditor(req, refreshMatch[1] ?? "");
     sendJson(res, 200, await refreshPerson(store, refreshMatch[1] ?? ""));
+    return;
+  }
+
+  const photosMatch = /^\/api\/people\/([a-z0-9-]+)\/photos\/picker$/.exec(url.pathname);
+  if (photosMatch && (method === "POST" || method === "GET" || method === "DELETE")) {
+    assertEditor(req, photosMatch[1] ?? "");
+    sendJson(res, 200, await handlePhotoPicker(store, photosMatch[1] ?? "", method));
+    return;
+  }
+
+  const disconnectMatch = /^\/api\/people\/([a-z0-9-]+)\/google$/.exec(url.pathname);
+  if (disconnectMatch && method === "DELETE") {
+    assertEditor(req, disconnectMatch[1] ?? "");
+    const household = await store.update((data) => {
+      const person = mustPerson(data, disconnectMatch[1] ?? "");
+      clearGoogle(person);
+      person.events = person.events.filter((event) => event.source !== "google");
+    });
+    sendJson(res, 200, household);
     return;
   }
 
@@ -204,11 +240,97 @@ function mustPerson(data: StoredHousehold, id: string): StoredPerson {
   return person;
 }
 
+function assertReader(req: http.IncomingMessage): void {
+  if (!oauthConfigured()) return;
+  if (!readSession(req)) throw new HttpError(401, "Sign in with Google.");
+}
+
+function assertEditor(req: http.IncomingMessage, personId: string): void {
+  if (!oauthConfigured()) return;
+  const session = readSession(req);
+  if (!session || session.mode !== "google" || session.personId !== personId) {
+    throw new HttpError(403, "Sign in with the Google account for this person to change them.");
+  }
+}
+
+function clearGoogle(person: StoredPerson): void {
+  person.googleSub = null;
+  person.googleEmail = null;
+  person.googleRefreshToken = null;
+  person.googleAccessToken = null;
+  person.googleAccessTokenExpiresAt = null;
+  person.googleScopes = "";
+  person.photosPickerSessionId = null;
+}
+
+async function googleAccessToken(store: Store, personId: string): Promise<string> {
+  const person = (await store.readStored()).people.find((item) => item.id === personId);
+  if (!person?.googleRefreshToken) throw new HttpError(400, "This person has not connected a Google account.");
+  const expiry = person.googleAccessTokenExpiresAt ? Date.parse(person.googleAccessTokenExpiresAt) : 0;
+  if (person.googleAccessToken && expiry > Date.now() + 60_000) return person.googleAccessToken;
+  const refreshed = await refreshGoogleAccessToken(person.googleRefreshToken);
+  await store.update((data) => {
+    const current = data.people.find((item) => item.id === personId);
+    if (!current) return;
+    current.googleAccessToken = refreshed.accessToken;
+    current.googleAccessTokenExpiresAt = refreshed.expiresAt;
+    if (refreshed.scope) current.googleScopes = refreshed.scope;
+  });
+  return refreshed.accessToken;
+}
+
+async function handlePhotoPicker(store: Store, id: string, method: string) {
+  if (!oauthConfigured()) throw new HttpError(400, "Google sign-in is not configured, so Google Photos is unavailable.");
+  const person = (await store.readStored()).people.find((item) => item.id === id);
+  if (!person) throw new HttpError(404, "No such person");
+  if (!person.googleScopes.includes("photospicker.mediaitems.readonly")) {
+    throw new HttpError(400, "This Google account has not allowed photo picking.");
+  }
+  if (method === "DELETE") {
+    const token = person.photosPickerSessionId ? await googleAccessToken(store, id) : "";
+    if (person.photosPickerSessionId && token) await deletePhotoPickerSession(token, person.photosPickerSessionId);
+    return store.update((data) => {
+      const current = mustPerson(data, id);
+      current.photosPickerSessionId = null;
+    });
+  }
+  if (method === "POST") {
+    const token = await googleAccessToken(store, id);
+    const session = await createPhotoPickerSession(token);
+    await store.update((data) => {
+      mustPerson(data, id).photosPickerSessionId = session.id;
+    });
+    return { done: false, pickerUri: session.pickerUri, pollIntervalMs: session.pollIntervalMs };
+  }
+  if (!person.photosPickerSessionId) return { done: false, cancelled: true };
+  const token = await googleAccessToken(store, id);
+  const session = await getPhotoPickerSession(token, person.photosPickerSessionId);
+  if (!session.mediaItemsSet) return { done: false, pollIntervalMs: session.pollIntervalMs };
+  const picked = await listPickedPhoto(token, person.photosPickerSessionId);
+  await deletePhotoPickerSession(token, person.photosPickerSessionId);
+  if (!picked) {
+    const household = await store.update((data) => {
+      mustPerson(data, id).photosPickerSessionId = null;
+    });
+    return { done: true, empty: true, household };
+  }
+  const image = await downloadPickedJpeg(token, picked.baseUrl);
+  const household = await store.update((data) => {
+    const current = mustPerson(data, id);
+    current.background = { color: current.background.color, image };
+    current.photosPickerSessionId = null;
+  });
+  return { done: true, household };
+}
+
 async function refreshPerson(store: Store, id: string) {
   if (!PERSON_IDS.includes(id as (typeof PERSON_IDS)[number])) throw new HttpError(404, "No such person");
   const existing = (await store.readStored()).people.find((person) => person.id === id);
   if (!existing) throw new HttpError(404, "No such person");
-  if (!existing.calendarUrl) throw new HttpError(400, "No calendar link is saved for this person");
+  if (existing.googleScopes.includes("calendar.readonly") && existing.googleRefreshToken) {
+    return refreshGoogleCalendar(store, id);
+  }
+  if (!existing.calendarUrl) throw new HttpError(400, "Connect Google Calendar, or paste a secret iCal address.");
   const url = existing.calendarUrl;
   try {
     const ics = await fetchIcs(url);
@@ -230,6 +352,28 @@ async function refreshPerson(store: Store, id: string) {
       const person = data.people.find((item) => item.id === id);
       if (!person || person.calendarUrl !== url) return;
       person.calendarError = "Could not load that calendar. The link stays saved — try Refresh.";
+    });
+  }
+}
+
+async function refreshGoogleCalendar(store: Store, id: string) {
+  try {
+    const token = await googleAccessToken(store, id);
+    const now = Date.now();
+    const events = await fetchPrimaryCalendar(token, new Date(now - 36 * 60 * 60 * 1000), new Date(now + 72 * 60 * 60 * 1000));
+    return await store.update((data) => {
+      const person = mustPerson(data, id);
+      const kept = person.events.filter((event) => event.source !== "google");
+      person.events = [...kept, ...events].slice(0, 80);
+      person.calendarError = null;
+      person.calendarLoadedAt = new Date().toISOString();
+    });
+  } catch (error) {
+    console.error(`Calendar refresh failed for ${id}`);
+    return store.update((data) => {
+      const person = data.people.find((item) => item.id === id);
+      if (!person) return;
+      person.calendarError = error instanceof Error ? error.message : "Could not load Google Calendar.";
     });
   }
 }
@@ -431,12 +575,8 @@ async function main(): Promise<void> {
   app.server.listen(port, host, () => {
     console.log(`Household status at http://${host}:${port}`);
     console.log(`Shared data: ${app.store.location}`);
+    console.log(oauthConfigured() ? "Google sign-in: configured" : "Google sign-in: not configured (local shortcut)");
   });
-  const timer = setInterval(() => {
-    void app.refreshCalendars();
-  }, 10 * 60 * 1000);
-  timer.unref();
-  void app.refreshCalendars();
 }
 
 const entry = process.argv[1];

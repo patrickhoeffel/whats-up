@@ -32,9 +32,20 @@ let saves = 0;
 let saveSeq = 0;
 let queue: Promise<void> = Promise.resolve();
 let lastSig = "";
-let pollTimer = 0;
+let pickerTimer = 0;
+let pickerPersonId: string | null = null;
 const timers = new Map<string, number>();
 const debounced = new Map<string, () => void>();
+
+type SessionInfo = {
+  oauthConfigured: boolean;
+  personId: string | null;
+  mode: "google" | "dev" | null;
+  email: string | null;
+  people: Array<{ id: string; name: string }>;
+};
+
+let session: SessionInfo = { oauthConfigured: false, personId: null, mode: null, email: null, people: [] };
 
 app.addEventListener("click", onClick);
 app.addEventListener("change", onChange);
@@ -48,57 +59,52 @@ void boot();
 
 async function boot(): Promise<void> {
   try {
+    session = await api<SessionInfo>("/api/session");
+    const authError = new URLSearchParams(location.search).get("auth");
+    if (authError) {
+      banner = authMessage(authError);
+      history.replaceState({}, "", "/");
+    }
+    if (session.oauthConfigured && !session.personId) {
+      state = null;
+      loadError = null;
+      render();
+      return;
+    }
     state = await api<Household>("/api/household");
     loadError = null;
     noteSnapshot(state, true);
     render();
-    armPoll();
+    const me = state.people.find((person) => person.id === session.personId);
+    if (me && (me.hasCalendar || me.calendarConnected)) void refreshCalendar(me.id);
   } catch {
     loadError = "The household server isn't responding.";
     render();
   }
 }
 
-function armPoll(): void {
-  window.clearInterval(pollTimer);
-  if (document.visibilityState === "hidden") return;
-  pollTimer = window.setInterval(() => void poll(), 3000);
+async function refreshBoard(): Promise<void> {
+  const next = await api<Household>("/api/household");
+  noteSnapshot(next, false);
+  state = next;
+  pending = null;
+  offline = false;
+  render();
+  const me = next.people.find((person) => person.id === session.personId);
+  if (me && (me.hasCalendar || me.calendarConnected)) await refreshCalendar(me.id);
 }
 
-document.addEventListener("visibilitychange", () => {
-  armPoll();
-  if (document.visibilityState === "visible") void poll();
-});
+function authMessage(code: string): string {
+  if (code === "denied") return "Google sign-in was cancelled.";
+  if (code === "taken") return "That Google account is already linked to someone else.";
+  if (code === "config") return "Google sign-in is not configured on this server.";
+  if (code === "state") return "Google sign-in expired. Try again.";
+  return "Google sign-in didn't finish.";
+}
 
-async function poll(): Promise<void> {
-  if (!state || saves > 0 || document.visibilityState === "hidden") return;
-  try {
-    const response = await fetch(`/api/household?since=${state.revision}`, { headers: { accept: "application/json" } });
-    if (response.status === 204) {
-      if (offline) {
-        offline = false;
-        render();
-      }
-      return;
-    }
-    if (!response.ok) throw new Error("poll");
-    const next = (await response.json()) as Household;
-    offline = false;
-    if (!state || next.revision === state.revision) return;
-    if (shouldDeferRender()) {
-      pending = next;
-      return;
-    }
-    noteSnapshot(next, false);
-    state = next;
-    pending = null;
-    render();
-  } catch {
-    if (state && !offline) {
-      offline = true;
-      render();
-    }
-  }
+function canEdit(person: Person): boolean {
+  if (!session.oauthConfigured) return true;
+  return session.mode === "google" && session.personId === person.id;
 }
 
 function shouldDeferRender(): boolean {
@@ -131,6 +137,7 @@ function render(): void {
 }
 
 function view(): string {
+  if (session.oauthConfigured && !session.personId && !loadError) return signInScreen();
   if (!state) {
     return `<main class="stage"><div class="board single">${
       loadError
@@ -138,15 +145,46 @@ function view(): string {
         : `<p class="solo">Loading the household…</p>`
     }</div></main>`;
   }
+  if (session.oauthConfigured && !session.personId) return signInScreen();
   const open = expandedId ? " has-open" : "";
   return `<main class="stage">
     <h1 class="sr-only">Household status</h1>
-    ${offline ? `<p class="offline" role="status">Reconnecting to the household…</p>` : ""}
+    ${identityBar()}
+    ${offline ? `<p class="offline" role="status">Can't reach the household server.</p>` : ""}
     <div class="board${open}">
       ${state.people.map((person) => personBar(person)).join("")}
     </div>
     ${banner ? `<p class="toast" role="status">${esc(banner)}</p>` : ""}
   </main>`;
+}
+
+function signInScreen(): string {
+  return `<main class="stage"><div class="board single">
+    <h1 class="solo">Sign in with Google</h1>
+    <p class="hint">Each person uses their own Gmail account. That loads their calendar and lets them pick a background from Google Photos.</p>
+    ${session.people.map((person) => `<a class="btn" href="/api/auth/google/start?personId=${esc(person.id)}">Sign in as ${esc(person.name)}</a>`).join("")}
+    ${banner ? `<p class="toast" role="status">${esc(banner)}</p>` : ""}
+  </div></main>`;
+}
+
+function identityBar(): string {
+  if (!session.oauthConfigured) {
+    return `<div class="who">
+      <span>Google sign-in is not set up. This browser is ${esc(session.people.find((person) => person.id === session.personId)?.name || "everyone")}.</span>
+      <span class="who-actions">
+        ${session.people.map((person) => `<button type="button" data-action="dev-sign-in" data-person-choice="${esc(person.id)}">${esc(person.name)}</button>`).join("")}
+        <button type="button" data-action="refresh-board">Refresh</button>
+      </span>
+    </div>`;
+  }
+  const name = session.people.find((person) => person.id === session.personId)?.name ?? "Signed in";
+  return `<div class="who">
+    <span>${esc(name)}${session.email ? ` · ${esc(session.email)}` : ""}</span>
+    <span class="who-actions">
+      <button type="button" data-action="refresh-board">Refresh</button>
+      <button type="button" data-action="sign-out">Sign out</button>
+    </span>
+  </div>`;
 }
 
 function personBar(person: Person): string {
@@ -159,7 +197,9 @@ function personBar(person: Person): string {
     <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}">${esc(person.name)}</button>
     ${
       open
-        ? panelHtml(person, now)
+        ? canEdit(person)
+          ? panelHtml(person, now)
+          : readOnlyPanel(person, now)
         : `<button class="face" type="button" data-action="toggle" aria-label="${esc(person.name)}: ${esc(message || "No status")}. Show the day">
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
             <p class="message${message ? "" : " empty"}">${esc(message || "Add a status")}</p>
@@ -213,8 +253,11 @@ function panelHtml(person: Person, now: Date): string {
     </div>
     <div class="row" style="margin-top:8px">
       <label class="btn ghost file">Use a photo<input data-field="photo" type="file" accept="image/*" hidden></label>
+      ${person.hasPhotos ? `<button class="btn ghost" type="button" data-action="pick-photo">Google Photos</button>` : ""}
+      ${pickerPersonId === person.id ? `<button class="linkish" type="button" data-action="cancel-photo">Cancel pick</button>` : ""}
       ${person.background.image ? `<button class="linkish" type="button" data-action="remove-photo">Remove photo</button>` : ""}
     </div>
+    ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}. <button class="linkish" type="button" data-action="disconnect-google">Disconnect</button></p>` : ""}
     <h3 class="section-label">Name</h3>
     <label class="field">Name
       <input data-field="name" type="text" maxlength="40" autocomplete="name" value="${esc(person.name)}">
@@ -227,6 +270,16 @@ function panelHtml(person: Person, now: Date): string {
       <label class="check"><input data-device="vibrate" type="checkbox" ${loadPrefs().vibrate ? "checked" : ""}> <span>Vibrate when a status changes</span></label>
       <label class="check"><input data-device="hour24" type="checkbox" ${hour12 ? "" : "checked"}> <span>24-hour times</span></label>
     </div>
+  </div>`;
+}
+
+function readOnlyPanel(person: Person, now: Date): string {
+  const display = displayedStatus(person, now);
+  return `<div class="panel">
+    <div class="panel-top"><p class="day-title">${esc(display.message || "No status")}</p><button class="text-btn" type="button" data-action="collapse">Close</button></div>
+    <p class="meta">${esc(INTERRUPT[display.interruptibility].label)}</p>
+    ${agendaHtml(person, now, effectiveHour12(), true)}
+    <p class="hint">Sign in as ${esc(person.name)} to change this bar.</p>
   </div>`;
 }
 
@@ -262,11 +315,15 @@ function presetsHtml(person: Person): string {
     </div>`;
 }
 
-function agendaHtml(person: Person, now: Date, hour12: boolean): string {
+function agendaHtml(person: Person, now: Date, hour12: boolean, readOnly = false): string {
   const items = buildAgenda(person.events, now);
   const notes = [
     person.events.some((event) => event.source === "example") ? "Example blocks are sample data, not a calendar." : "",
-    person.events.some((event) => event.source === "google") ? "Calendar blocks came from the link saved on the server." : "",
+    person.hasCalendar && person.events.some((event) => event.source === "google")
+      ? "Calendar blocks are from this person's Google account. They load when you open the page or tap Refresh."
+      : person.events.some((event) => event.source === "google")
+        ? "Calendar blocks came from the link saved on the server."
+        : "",
   ].filter(Boolean);
   if (items.length === 0) return `<p class="empty">Nothing on the day yet. Add a block, or connect a calendar.</p>`;
   return `${notes.map((note) => `<p class="note">${esc(note)}</p>`).join("")}
@@ -274,13 +331,13 @@ function agendaHtml(person: Person, now: Date, hour12: boolean): string {
       ${items
         .map((item) => {
           if (item.kind === "open") return openRow(item.startMin, item.endMin, item.now, hour12);
-          if (item.kind === "allday") return eventRow(item.event, true, hour12);
-          return eventRow(item.event, item.now, hour12);
+          if (item.kind === "allday") return eventRow(item.event, true, hour12, readOnly);
+          return eventRow(item.event, item.now, hour12, readOnly);
         })
         .join("")}
     </ol>
     ${
-      person.events.some((event) => event.source === "example")
+      !readOnly && person.events.some((event) => event.source === "example")
         ? `<button class="linkish" type="button" data-action="clear-examples">Clear example blocks</button>`
         : ""
     }`;
@@ -297,6 +354,7 @@ function eventRow(
   event: { id: string; title: string; source: DayEvent["source"]; interruptibility: Interruptibility | null; allDay: boolean; startMin: number; endMin: number },
   now: boolean,
   hour12: boolean,
+  readOnly = false,
 ): string {
   if (editingEventId === event.id && event.source !== "google") {
     return `<li class="slot"><form class="stack" data-edit-event="${esc(event.id)}">
@@ -324,7 +382,10 @@ function eventRow(
     </div>
     <p class="what">${esc(event.title)}</p>
     ${event.interruptibility ? `<p class="meta">${esc(INTERRUPT[event.interruptibility].label)}</p>` : ""}
-    <div class="slot-actions">
+    ${
+      readOnly
+        ? ""
+        : `<div class="slot-actions">
       <button class="linkish" type="button" data-action="use-event" data-event="${esc(event.id)}">Use as status</button>
       ${
         event.source === "google"
@@ -332,7 +393,8 @@ function eventRow(
           : `<button class="linkish" type="button" data-action="edit-event" data-event="${esc(event.id)}">Edit</button>
              <button class="linkish" type="button" data-action="delete-event" data-event="${esc(event.id)}">Delete</button>`
       }
-    </div>
+    </div>`
+    }
   </li>`;
 }
 
@@ -363,9 +425,16 @@ function interruptOptions(selected: Interruptibility | null): string {
 
 function calendarHtml(person: Person, hour12: boolean): string {
   const loaded = person.calendarLoadedAt ? ` Last loaded ${formatStamp(person.calendarLoadedAt, hour12)}.` : "";
+  const google = person.hasCalendar
+    ? `<p class="note">Signed in as ${esc(person.googleEmail || "this Google account")}. Calendar items load when you open the page or tap Refresh. They can show on the bar while an event is happening. Example blocks stay samples.</p>
+       <button class="btn" type="button" data-action="refresh-calendar">Refresh calendar</button>`
+    : session.oauthConfigured
+      ? `<p class="note">Sign in with Google for this person to load their calendar.</p>`
+      : "";
   return `<details class="fold">
-    <summary>Calendar link</summary>
-    <p class="note">Paste one Google Calendar secret address in iCal format. It is stored on the household server, not in the app source. This is not a Google sign-in. Simple daily and weekly repeats can show; unusual repeat rules may not.</p>
+    <summary>Calendar</summary>
+    ${google}
+    <p class="note">Without Google sign-in, you can paste a secret iCal address. It is stored on the server, not in the app source.</p>
     ${person.calendarConnected ? `<p class="note">A link is saved.${esc(loaded)}</p>` : ""}
     ${person.calendarError ? `<p class="warn">${esc(person.calendarError)}</p>` : ""}
     <label class="check"><input data-field="follow" type="checkbox" ${person.followCalendar ? "checked" : ""}> <span>While a loaded calendar event is happening, show it on the bar. Example blocks never do this.</span></label>
@@ -387,6 +456,35 @@ function onClick(event: MouseEvent): void {
     loadError = null;
     render();
     void boot();
+    return;
+  }
+  if (action === "refresh-board") {
+    void refreshBoard().catch((error: unknown) => showBanner(error instanceof Error ? error.message : "Couldn't refresh."));
+    return;
+  }
+  if (action === "sign-out") {
+    void api("/api/auth/logout", { method: "POST" }).then(() => boot());
+    return;
+  }
+  if (action === "dev-sign-in") {
+    const choice = target.dataset.personChoice;
+    void api("/api/auth/dev", { method: "POST", body: JSON.stringify({ personId: choice }) }).then(() => boot());
+    return;
+  }
+  if (action === "pick-photo" && personId) {
+    void startPhotoPick(personId);
+    return;
+  }
+  if (action === "cancel-photo" && personId) {
+    stopPhotoPick(personId);
+    render();
+    return;
+  }
+  if (action === "disconnect-google" && personId) {
+    void api<Household>(`/api/people/${personId}/google`, { method: "DELETE" }).then((next) => {
+      state = next;
+      render();
+    });
     return;
   }
   if (!personId && action !== "retry") return;
@@ -917,6 +1015,53 @@ async function compressImage(file: File): Promise<string> {
   }
   if (url.length > 500_000) throw new Error("That photo is too big to save. Try a smaller one.");
   return url;
+}
+
+window.addEventListener("pagehide", () => {
+  if (!pickerTimer || !pickerPersonId) return;
+  const id = pickerPersonId;
+  stopPhotoPick();
+  void fetch(`/api/people/${id}/photos/picker`, { method: "DELETE", keepalive: true });
+});
+
+async function startPhotoPick(personId: string): Promise<void> {
+  const started = await api<{ pickerUri: string; pollIntervalMs?: number }>(`/api/people/${personId}/photos/picker`, { method: "POST" });
+  window.open(started.pickerUri, "_blank", "noopener");
+  stopPhotoPick();
+  pickerPersonId = personId;
+  const startedAt = Date.now();
+  const tick = async () => {
+    if (Date.now() - startedAt > 5 * 60 * 1000) {
+      stopPhotoPick(personId);
+      showBanner("Photo picking timed out.");
+      return;
+    }
+    const result = await api<{ done?: boolean; empty?: boolean; cancelled?: boolean; household?: Household }>(
+      `/api/people/${personId}/photos/picker`,
+    );
+    if (result.cancelled) {
+      stopPhotoPick();
+      return;
+    }
+    if (result.done) {
+      stopPhotoPick();
+      if (result.household) state = result.household;
+      render();
+      if (result.empty) showBanner("No photo was chosen.");
+    }
+  };
+  pickerTimer = window.setInterval(() => {
+    void tick().catch(() => stopPhotoPick(personId));
+  }, started.pollIntervalMs ?? 2500);
+  render();
+}
+
+function stopPhotoPick(personId?: string): void {
+  window.clearInterval(pickerTimer);
+  pickerTimer = 0;
+  const id = personId ?? pickerPersonId;
+  pickerPersonId = null;
+  if (personId && id) void api(`/api/people/${id}/photos/picker`, { method: "DELETE" }).catch(() => undefined);
 }
 
 function esc(value: string): string {

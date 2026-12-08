@@ -123,6 +123,9 @@ export function toPublic(data: StoredHousehold): Household {
       calendarError: person.calendarError,
       calendarLoadedAt: person.calendarLoadedAt,
       updatedAt: person.updatedAt,
+      googleEmail: person.googleEmail,
+      hasCalendar: person.googleScopes.includes("calendar.readonly"),
+      hasPhotos: person.googleScopes.includes("photospicker.mediaitems.readonly"),
     })),
   };
 }
@@ -154,6 +157,7 @@ function patrick(): StoredPerson {
       example("patrick-ex-2", "Lunch", "12:30", "13:15", "available"),
     ],
     examplesCleared: false,
+    ...blankGoogle(),
     calendarUrl: "",
     calendarError: null,
     calendarLoadedAt: null,
@@ -180,6 +184,7 @@ function sue(): StoredPerson {
       example("sue-ex-2", "Calls", "15:00", "16:30", "busy"),
     ],
     examplesCleared: false,
+    ...blankGoogle(),
     calendarUrl: "",
     calendarError: null,
     calendarLoadedAt: null,
@@ -208,10 +213,32 @@ function placeholder(
     ],
     events: [],
     examplesCleared: false,
+    ...blankGoogle(),
     calendarUrl: "",
     calendarError: null,
     calendarLoadedAt: null,
     updatedAt: null,
+  };
+}
+
+function blankGoogle(): Pick<
+  StoredPerson,
+  | "googleEmail"
+  | "googleSub"
+  | "googleRefreshToken"
+  | "googleAccessToken"
+  | "googleAccessTokenExpiresAt"
+  | "googleScopes"
+  | "photosPickerSessionId"
+> {
+  return {
+    googleEmail: null,
+    googleSub: null,
+    googleRefreshToken: null,
+    googleAccessToken: null,
+    googleAccessTokenExpiresAt: null,
+    googleScopes: "",
+    photosPickerSessionId: null,
   };
 }
 
@@ -298,6 +325,17 @@ function validatePerson(value: unknown): StoredPerson {
   });
   if (typeof person.examplesCleared !== "boolean") throw new StoreError("examplesCleared is invalid");
   const calendarUrl = typeof person.calendarUrl === "string" ? person.calendarUrl.trim().slice(0, 500) : "";
+  const googleEmail = optionalText(person.googleEmail, 120);
+  const googleSub = optionalText(person.googleSub, 80);
+  const googleRefreshToken = optionalSecret(person.googleRefreshToken);
+  const googleAccessToken = optionalSecret(person.googleAccessToken);
+  const googleAccessTokenExpiresAt = stampField(person.googleAccessTokenExpiresAt === undefined ? null : person.googleAccessTokenExpiresAt);
+  const googleScopes = typeof person.googleScopes === "string" ? person.googleScopes.slice(0, 500) : "";
+  const photosPickerSessionId = optionalText(person.photosPickerSessionId, 200);
+  if (googleEmail === undefined || googleSub === undefined || googleRefreshToken === undefined || googleAccessToken === undefined) {
+    throw new StoreError("A Google account field is invalid");
+  }
+  if (googleAccessTokenExpiresAt === undefined || photosPickerSessionId === undefined) throw new StoreError("A Google account field is invalid");
   const calendarError =
     person.calendarError === null ? null : typeof person.calendarError === "string" ? cleanText(person.calendarError, 160) : null;
   const calendarLoadedAt = stampField(person.calendarLoadedAt);
@@ -317,7 +355,30 @@ function validatePerson(value: unknown): StoredPerson {
     calendarError,
     calendarLoadedAt,
     updatedAt,
+    googleEmail,
+    googleSub,
+    googleRefreshToken,
+    googleAccessToken,
+    googleAccessTokenExpiresAt,
+    googleScopes,
+    photosPickerSessionId,
   };
+}
+
+function optionalText(value: unknown, max: number): string | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const cleaned = cleanText(value, max);
+  return cleaned || null;
+}
+
+function optionalSecret(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 4000) return undefined;
+  return trimmed;
 }
 
 export function cleanText(value: unknown, max: number): string {
