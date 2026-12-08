@@ -1,4 +1,5 @@
 import { normalizeOrder } from "./order.ts";
+import { revertExpiredStatuses } from "./status.ts";
 import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin/app";
 import type { ServiceAccount } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
@@ -44,12 +45,20 @@ export function createFirestoreStore(): Store {
     if (!meta.exists || snaps.some((snap) => !snap.exists)) {
       throw new StoreError("Firestore is missing part of the household. Check the household and people documents.");
     }
-    return validateStored({
+    const data = validateStored({
       version: 1,
       revision: meta.get("revision"),
       people: snaps.map((snap) => snap.data()),
       viewerOrders: meta.get("viewerOrders") ?? {},
     });
+    if (revertExpiredStatuses(data.people, new Date())) {
+      data.revision += 1;
+      const batch = firestore.batch();
+      batch.set(firestore.doc(META_PATH), { version: 1, revision: data.revision, viewerOrders: data.viewerOrders });
+      for (const person of data.people) batch.set(firestore.doc(personPath(person.id)), personDocument(person));
+      await batch.commit();
+    }
+    return data;
   }
 
   return {
@@ -77,6 +86,7 @@ export function createFirestoreStore(): Store {
           viewerOrders: meta.get("viewerOrders") ?? {},
         });
         const draft = structuredClone(data);
+        revertExpiredStatuses(draft.people, new Date());
         mutator(draft);
         draft.revision += 1;
         const validated = validateStored(draft);

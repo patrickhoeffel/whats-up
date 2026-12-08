@@ -36,7 +36,7 @@ describe("household file", () => {
     const first = await store.getPublic();
     assert.deepEqual(
       first.people.map((person) => person.name),
-      ["Patrick Hoeffel", "Sue", "Person 3", "Person 4"],
+      ["Pat", "Sue", "Jon", "Sam"],
     );
     assert.equal(first.people[1]?.events.every((event) => event.source === "example"), true);
     assert.equal(JSON.stringify(first).includes("calendarUrl"), false);

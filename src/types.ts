@@ -52,6 +52,14 @@ export type Person = {
   calendarError: string | null;
   calendarLoadedAt: string | null;
   updatedAt: string | null;
+  /** When the current message and interruptibility were set. */
+  statusSetAt: string | null;
+  /** When a timed status should fall back to the default. Null means it stays. */
+  statusExpiresAt: string | null;
+  defaultMessage: string;
+  defaultInterruptibility: Interruptibility;
+  /** Minutes until the status returns to the default. Null means no automatic revert. */
+  defaultDurationMinutes: number | null;
   /** Gmail address linked to this person. Tokens stay on the server. */
   googleEmail: string | null;
   hasCalendar: boolean;

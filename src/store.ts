@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeOrder } from "./order.ts";
+import { revertExpiredStatuses } from "./status.ts";
 import type { DayEvent, Household, Person, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
 
@@ -81,18 +82,37 @@ export function createStore(file: string): Store {
     return cache;
   };
 
+  const enqueue = <T>(fn: () => T): Promise<T> => {
+    const run = chain.then(() => fn());
+    chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
+  const current = (): StoredHousehold => {
+    const data = load();
+    if (revertExpiredStatuses(data.people, new Date())) {
+      data.revision += 1;
+      cache = data;
+      writeDisk(file, data);
+    }
+    return data;
+  };
+
   return {
     kind: "file",
     location: file,
     async getPublic() {
-      return toPublic(load());
+      return enqueue(() => toPublic(current()));
     },
     async readStored() {
-      return structuredClone(load());
+      return enqueue(() => structuredClone(current()));
     },
     update(mutator) {
       const run = chain.then(() => {
-        const data = structuredClone(load());
+        const data = structuredClone(current());
         mutator(data);
         data.revision += 1;
         const validated = validateStored(data);
@@ -107,12 +127,15 @@ export function createStore(file: string): Store {
       return run;
     },
     async getViewerOrder(accountKey) {
-      return load().viewerOrders[accountKey] ?? null;
+      return enqueue(() => {
+        const order = current().viewerOrders[accountKey];
+        return order ? [...order] : null;
+      });
     },
     setViewerOrder(accountKey, order) {
       const saved = normalizeOrder(order);
       const run = chain.then(() => {
-        const data = structuredClone(load());
+        const data = structuredClone(current());
         data.viewerOrders = { ...data.viewerOrders, [accountKey]: saved };
         const validated = validateStored(data);
         cache = validated;
@@ -146,6 +169,11 @@ export function toPublic(data: StoredHousehold): Household {
       calendarError: person.calendarError,
       calendarLoadedAt: person.calendarLoadedAt,
       updatedAt: person.updatedAt,
+      statusSetAt: person.statusSetAt,
+      statusExpiresAt: person.statusExpiresAt,
+      defaultMessage: person.defaultMessage,
+      defaultInterruptibility: person.defaultInterruptibility,
+      defaultDurationMinutes: person.defaultDurationMinutes,
       googleEmail: person.googleEmail,
       hasCalendar: person.googleScopes.includes("calendar.readonly"),
       hasPhotos: person.googleScopes.includes("photospicker.mediaitems.readonly"),
@@ -157,7 +185,7 @@ export function defaultHousehold(): StoredHousehold {
   return {
     version: 1,
     revision: 1,
-    people: [patrick(), sue(), placeholder("person-3", "Person 3", "#245743", "Home", "available"), placeholder("person-4", "Person 4", "#7a4e16", "Out", "busy")],
+    people: [patrick(), sue(), placeholder("person-3", "Jon", "#245743", "Home", "available"), placeholder("person-4", "Sam", "#7a4e16", "Out", "busy")],
     viewerOrders: {},
   };
 }
@@ -165,11 +193,12 @@ export function defaultHousehold(): StoredHousehold {
 function patrick(): StoredPerson {
   return {
     id: "patrick",
-    name: "Patrick Hoeffel",
+    name: "Pat",
     message: "At my desk",
     interruptibility: "available",
     followCalendar: false,
     allowOthersToSetStatus: true,
+    ...statusDefaults(),
     background: { color: "#1a4a58", image: null },
     presets: [
       preset("patrick-desk", "At my desk", "At my desk", "available"),
@@ -198,6 +227,7 @@ function sue(): StoredPerson {
     interruptibility: "busy",
     followCalendar: false,
     allowOthersToSetStatus: true,
+    ...statusDefaults(),
     background: { color: "#7c3a45", image: null },
     presets: [
       preset("sue-office", "In the office", "In the basement office", "busy"),
@@ -232,6 +262,7 @@ function placeholder(
     interruptibility,
     followCalendar: false,
     allowOthersToSetStatus: true,
+    ...statusDefaults(),
     background: { color, image: null },
     presets: [
       preset(`${id}-home`, "Home", "Home", "available"),
@@ -245,6 +276,19 @@ function placeholder(
     calendarError: null,
     calendarLoadedAt: null,
     updatedAt: null,
+  };
+}
+
+function statusDefaults(): Pick<
+  StoredPerson,
+  "statusSetAt" | "statusExpiresAt" | "defaultMessage" | "defaultInterruptibility" | "defaultDurationMinutes"
+> {
+  return {
+    statusSetAt: null,
+    statusExpiresAt: null,
+    defaultMessage: "Open",
+    defaultInterruptibility: "available",
+    defaultDurationMinutes: null,
   };
 }
 
@@ -379,7 +423,16 @@ function validatePerson(value: unknown): StoredPerson {
     person.calendarError === null ? null : typeof person.calendarError === "string" ? cleanText(person.calendarError, 160) : null;
   const calendarLoadedAt = stampField(person.calendarLoadedAt);
   const updatedAt = stampField(person.updatedAt);
-  if (calendarLoadedAt === undefined || updatedAt === undefined) throw new StoreError("A timestamp is invalid");
+  const statusSetAt = person.statusSetAt === undefined ? null : stampField(person.statusSetAt);
+  const statusExpiresAt = person.statusExpiresAt === undefined ? null : stampField(person.statusExpiresAt);
+  if (calendarLoadedAt === undefined || updatedAt === undefined || statusSetAt === undefined || statusExpiresAt === undefined) {
+    throw new StoreError("A timestamp is invalid");
+  }
+  const defaultMessage = person.defaultMessage === undefined ? "Open" : cleanText(person.defaultMessage, 140);
+  const defaultInterruptibility =
+    person.defaultInterruptibility === undefined ? "available" : interruptField(person.defaultInterruptibility);
+  if (!defaultInterruptibility) throw new StoreError("Default interruptibility is invalid");
+  const defaultDurationMinutes = durationField(person.defaultDurationMinutes);
   return {
     id,
     name,
@@ -395,6 +448,11 @@ function validatePerson(value: unknown): StoredPerson {
     calendarError,
     calendarLoadedAt,
     updatedAt,
+    statusSetAt,
+    statusExpiresAt,
+    defaultMessage,
+    defaultInterruptibility,
+    defaultDurationMinutes,
     googleEmail,
     googleSub,
     googleRefreshToken,
@@ -403,6 +461,14 @@ function validatePerson(value: unknown): StoredPerson {
     googleScopes,
     photosPickerSessionId,
   };
+}
+
+function durationField(value: unknown): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 10080) {
+    throw new StoreError("Default duration is invalid");
+  }
+  return value;
 }
 
 function optionalText(value: unknown, max: number): string | null | undefined {

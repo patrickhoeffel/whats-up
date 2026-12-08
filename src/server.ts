@@ -14,6 +14,7 @@ import {
   refreshGoogleAccessToken,
 } from "./google.ts";
 import { isAllowedCalendarRedirect, isAllowedCalendarUrl, occurrencesFromIcs } from "./schedule.ts";
+import { noteStatusChange } from "./status.ts";
 import type { CalendarOccurrence } from "./schedule.ts";
 import {
   backgroundField,
@@ -97,8 +98,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
     await assertPatchAllowed(store, req, personMatch[1] ?? "", body);
     const household = await store.update((data) => {
       const person = mustPerson(data, personMatch[1] ?? "");
-      const changed = applyPatch(person, body);
-      if (changed) person.updatedAt = new Date().toISOString();
+      applyPatch(person, body);
     });
     sendJson(res, 200, household);
     return;
@@ -168,33 +168,54 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   serveStatic(res, publicDir, url.pathname, method === "HEAD");
 }
 
-function applyPatch(person: StoredPerson, body: unknown): boolean {
+function applyPatch(person: StoredPerson, body: unknown): void {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Expected an object");
   const patch = body as Record<string, unknown>;
-  let statusChanged = false;
+  const previousMessage = person.message;
+  const previousInterruptibility = person.interruptibility;
 
   if ("name" in patch) {
     const name = cleanText(patch.name, 40);
     if (!name) throw new HttpError(400, "Name can't be empty");
     person.name = name;
-    statusChanged = true;
+  }
+  if ("defaultMessage" in patch) {
+    if (typeof patch.defaultMessage !== "string") throw new HttpError(400, "Default message is invalid");
+    person.defaultMessage = cleanText(patch.defaultMessage, 140);
+  }
+  if ("defaultInterruptibility" in patch) {
+    if (patch.defaultInterruptibility !== "available" && patch.defaultInterruptibility !== "busy" && patch.defaultInterruptibility !== "dnd") {
+      throw new HttpError(400, "Default interruptibility is invalid");
+    }
+    person.defaultInterruptibility = patch.defaultInterruptibility;
+  }
+  if ("defaultDurationMinutes" in patch) {
+    if (patch.defaultDurationMinutes === null) person.defaultDurationMinutes = null;
+    else if (
+      typeof patch.defaultDurationMinutes !== "number" ||
+      !Number.isInteger(patch.defaultDurationMinutes) ||
+      patch.defaultDurationMinutes < 1 ||
+      patch.defaultDurationMinutes > 10080
+    ) {
+      throw new HttpError(400, "Duration must be a whole number of minutes, or blank.");
+    } else person.defaultDurationMinutes = patch.defaultDurationMinutes;
   }
   if ("message" in patch) {
     if (typeof patch.message !== "string") throw new HttpError(400, "Message is invalid");
     person.message = cleanText(patch.message, 140);
-    statusChanged = true;
   }
   if ("interruptibility" in patch) {
     if (patch.interruptibility !== "available" && patch.interruptibility !== "busy" && patch.interruptibility !== "dnd") {
       throw new HttpError(400, "Interruptibility is invalid");
     }
     person.interruptibility = patch.interruptibility;
-    statusChanged = true;
+  }
+  if (person.message !== previousMessage || person.interruptibility !== previousInterruptibility) {
+    noteStatusChange(person, new Date());
   }
   if ("followCalendar" in patch) {
     if (typeof patch.followCalendar !== "boolean") throw new HttpError(400, "followCalendar is invalid");
     person.followCalendar = patch.followCalendar;
-    statusChanged = true;
   }
   if ("allowOthersToSetStatus" in patch) {
     if (typeof patch.allowOthersToSetStatus !== "boolean") throw new HttpError(400, "allowOthersToSetStatus is invalid");
@@ -204,7 +225,6 @@ function applyPatch(person: StoredPerson, body: unknown): boolean {
     const background = backgroundField(patch.background);
     if (!background) throw new HttpError(400, "Background is invalid");
     person.background = background;
-    statusChanged = true;
   }
   if ("presets" in patch) {
     if (!Array.isArray(patch.presets) || patch.presets.length > 8) throw new HttpError(400, "Presets are invalid");
@@ -233,8 +253,6 @@ function applyPatch(person: StoredPerson, body: unknown): boolean {
     if (incoming.length + google.length > 80) throw new HttpError(400, "Too many events");
     person.events = [...incoming, ...google];
   }
-
-  return statusChanged;
 }
 
 function mustPerson(data: StoredHousehold, id: string): StoredPerson {

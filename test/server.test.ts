@@ -36,7 +36,7 @@ describe("household api", () => {
         revision: number;
         people: Array<{ id: string; name: string; calendarConnected: boolean }>;
       };
-      assert.equal(first.people[2]?.name, "Person 3");
+      assert.equal(first.people[2]?.name, "Jon");
       const patched = await fetch(`${base}/api/people/person-3`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },

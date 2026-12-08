@@ -348,6 +348,7 @@ function personBar(person: Person): string {
   const open = expandedId === person.id;
   const ink = person.background.image ? "light" : prefersDarkInk(person.background.color) ? "dark" : "light";
   const message = display.message.trim();
+  const setAt = person.statusSetAt ? formatStatusWhen(person.statusSetAt, effectiveHour12()) : "";
   return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(person)}">
     ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
     <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}">${esc(person.name)}</button>
@@ -363,6 +364,7 @@ function personBar(person: Person): string {
         : `<button class="face" type="button" data-action="toggle" aria-label="${esc(person.name)}: ${esc(message || "No status")}. Show the day">
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
             <p class="message${message ? "" : " empty"}">${esc(message || "Add a status")}</p>
+            ${setAt ? `<p class="set-at">${esc(setAt)}</p>` : ""}
           </button>`
     }
     <button class="status-rail" type="button" data-action="cycle" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
@@ -394,7 +396,21 @@ function panelHtml(person: Person, now: Date): string {
         return `<button class="pick" type="button" data-action="pick-interrupt" data-value="${key}" role="radio" aria-checked="${selected ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
       }).join("")}
     </div>
-    ${person.updatedAt ? `<p class="hint">Status saved ${esc(formatStamp(person.updatedAt, hour12))}.</p>` : ""}
+    ${person.statusSetAt ? `<p class="hint">${esc(formatStatusWhen(person.statusSetAt, hour12))}.</p>` : ""}
+    <h3 class="section-label">Default status</h3>
+    <label class="field">Message
+      <input data-field="default-message" type="text" maxlength="140" value="${esc(person.defaultMessage)}" placeholder="Open">
+    </label>
+    <div class="picks" role="radiogroup" aria-label="Default interruptibility">
+      ${INTERRUPT_ORDER.map((key) => {
+        const selected = person.defaultInterruptibility === key;
+        return `<button class="pick" type="button" data-action="default-interrupt" data-value="${key}" role="radio" aria-checked="${selected ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
+      }).join("")}
+    </div>
+    <label class="field">Revert after
+      <input data-field="default-duration" type="number" min="1" max="10080" inputmode="numeric" placeholder="Minutes, blank keeps the status" value="${person.defaultDurationMinutes ?? ""}">
+    </label>
+    <p class="hint">After this many minutes the status returns to the default. Blank means it stays until someone changes it.</p>
     ${presetsHtml(person)}
     <div class="day-head">
       <h3>Today</h3>
@@ -419,11 +435,11 @@ function panelHtml(person: Person, now: Date): string {
       ${person.background.image ? `<button class="linkish" type="button" data-action="remove-photo">Remove photo</button>` : ""}
     </div>
     ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}. <button class="linkish" type="button" data-action="disconnect-google">Disconnect</button></p>` : ""}
-    <h3 class="section-label">Name</h3>
-    <label class="field">Name
+    <h3 class="section-label">Name on the bar</h3>
+    <label class="field">Shown on the side
       <input data-field="name" type="text" maxlength="40" autocomplete="name" value="${esc(person.name)}">
     </label>
-    ${person.name.startsWith("Person ") ? `<p class="hint">Placeholder — rename them here. The new name is shared.</p>` : ""}
+    <p class="hint">This is the name written on the side of the bar.</p>
     ${calendarHtml(person, hour12)}
     <div class="foot">
       <p class="hint">Shared on the household server, so the other phones see it.</p>
@@ -749,6 +765,12 @@ function onClick(event: MouseEvent): void {
     savePatch(person.id, { interruptibility: next, followCalendar: false }, { interruptibility: next, followCalendar: false });
     return;
   }
+  if (action === "default-interrupt") {
+    const value = target.dataset.value;
+    if (value !== "available" && value !== "busy" && value !== "dnd") return;
+    savePatch(person.id, { defaultInterruptibility: value }, { defaultInterruptibility: value });
+    return;
+  }
   if (action === "pick-interrupt") {
     if (!canSetStatus(person)) return;
     const value = target.dataset.value;
@@ -859,6 +881,13 @@ function onInput(event: Event): void {
   const personId = target.closest<HTMLElement>("[data-person]")?.dataset.person;
   if (!personId) return;
   const field = target.dataset.field;
+  if (field === "default-message" && target instanceof HTMLInputElement) {
+    patchLocal(personId, { defaultMessage: target.value.slice(0, 140) });
+    debounce(`default:${personId}`, 400, () => {
+      const defaultMessage = state?.people.find((person) => person.id === personId)?.defaultMessage ?? "";
+      savePatch(personId, { defaultMessage }, undefined, false);
+    });
+  }
   if (field === "message") {
     patchLocal(personId, { message: target.value.slice(0, 140) });
     debounce(`message:${personId}`, 400, () => {
@@ -918,6 +947,16 @@ function onChange(event: Event): void {
       return;
     }
     savePatch(personId, { name }, { name }, false);
+    return;
+  }
+  if (target.dataset.field === "default-duration" && target instanceof HTMLInputElement) {
+    const raw = target.value.trim();
+    const defaultDurationMinutes = raw === "" ? null : Number(raw);
+    if (defaultDurationMinutes !== null && (!Number.isInteger(defaultDurationMinutes) || defaultDurationMinutes < 1 || defaultDurationMinutes > 10080)) {
+      showBanner("Use a whole number of minutes, or leave it blank.");
+      return;
+    }
+    savePatch(personId, { defaultDurationMinutes }, { defaultDurationMinutes });
     return;
   }
   if (target.dataset.field === "allow-others") {
@@ -1199,6 +1238,15 @@ function formatStamp(iso: string, hour12: boolean): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return formatMinutes(date.getHours() * 60 + date.getMinutes(), hour12);
+}
+
+function formatStatusWhen(iso: string, hour12: boolean): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = formatStamp(iso, hour12);
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  const day = date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+  return `Set ${day}, ${time}`;
 }
 
 function minutesToHm(min: number): string {

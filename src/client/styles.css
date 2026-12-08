@@ -195,6 +195,7 @@ select:focus-visible {
 
 .board.has-open .bar:not(.open) .name-rail {
   writing-mode: horizontal-tb;
+  transform: none;
   justify-content: flex-start;
   padding: 0 16px;
   font-size: 16px;
@@ -223,6 +224,7 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   writing-mode: vertical-rl;
+  transform: rotate(180deg);
   font-weight: 650;
   font-size: clamp(13px, 3.2vh, 17px);
   letter-spacing: 0.04em;
@@ -259,6 +261,14 @@ select:focus-visible {
 }
 
 .face .message.empty { font-weight: 500; opacity: 0.78; }
+
+.face .set-at {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  opacity: 0.88;
+}
 
 .from-cal {
   margin: 0;

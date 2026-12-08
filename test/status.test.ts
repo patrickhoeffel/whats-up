@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { createHouseholdServer } from "../src/server.ts";
+import { createStore } from "../src/store.ts";
+import { revertExpiredStatuses } from "../src/status.ts";
+import type { StoredPerson } from "../src/types.ts";
+
+describe("status time and default", () => {
+  it("reverts an expired status to that person's default", () => {
+    const person = {
+      message: "In a meeting",
+      interruptibility: "busy",
+      defaultMessage: "Open",
+      defaultInterruptibility: "available",
+      defaultDurationMinutes: 60,
+      statusSetAt: "2026-12-08T18:00:00.000Z",
+      statusExpiresAt: "2026-12-08T19:00:00.000Z",
+    } as StoredPerson;
+    const changed = revertExpiredStatuses([person], new Date("2026-12-08T19:05:00.000Z"));
+    assert.equal(changed, true);
+    assert.equal(person.message, "Open");
+    assert.equal(person.interruptibility, "available");
+    assert.equal(person.statusExpiresAt, null);
+    assert.equal(person.statusSetAt, "2026-12-08T19:00:00.000Z");
+  });
+
+  it("stamps a status change and leaves the stamp alone when the name changes", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "household-status-"));
+    const file = path.join(dir, "household.json");
+    const store = createStore(file);
+    const first = await store.update((data) => {
+      const pat = data.people.find((person) => person.id === "patrick");
+      if (!pat) throw new Error("missing");
+      pat.defaultDurationMinutes = 60;
+      pat.message = "Heads down";
+      pat.interruptibility = "dnd";
+      pat.statusSetAt = "2026-12-08T15:00:00.000Z";
+      pat.statusExpiresAt = "2099-01-01T00:00:00.000Z";
+    });
+    const stamped = first.people.find((person) => person.id === "patrick");
+    assert.equal(stamped?.statusSetAt, "2026-12-08T15:00:00.000Z");
+
+    const publicDir = path.join(dir, "public");
+    fs.mkdirSync(publicDir);
+    fs.writeFileSync(path.join(publicDir, "index.html"), "<!doctype html><title>Household</title>");
+    const app = createHouseholdServer({ dataFile: file, publicDir });
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const address = app.server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const renamed = await fetch(`${base}/api/people/patrick`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Patrick" }),
+      });
+      const renamedBody = (await renamed.json()) as { people: Array<{ id: string; name: string; statusSetAt: string | null }> };
+      assert.equal(renamedBody.people.find((person) => person.id === "patrick")?.statusSetAt, "2026-12-08T15:00:00.000Z");
+      assert.equal(renamedBody.people.find((person) => person.id === "patrick")?.name, "Patrick");
+
+      const status = await fetch(`${base}/api/people/patrick`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: "In a meeting", interruptibility: "busy" }),
+      });
+      const statusBody = (await status.json()) as {
+        people: Array<{ id: string; message: string; statusSetAt: string | null; statusExpiresAt: string | null }>;
+      };
+      const pat = statusBody.people.find((person) => person.id === "patrick");
+      assert.equal(pat?.message, "In a meeting");
+      assert.notEqual(pat?.statusSetAt, "2026-12-08T15:00:00.000Z");
+      assert.ok(pat?.statusExpiresAt);
+    } finally {
+      await new Promise<void>((resolve, reject) => app.server.close((error) => (error ? reject(error) : resolve())));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns the default the next time the household is read after the duration", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "household-expire-"));
+    const store = createStore(path.join(dir, "household.json"));
+    await store.update((data) => {
+      const sue = data.people.find((person) => person.id === "sue");
+      if (!sue) throw new Error("missing");
+      sue.defaultMessage = "Open";
+      sue.defaultInterruptibility = "available";
+      sue.defaultDurationMinutes = 60;
+      sue.message = "In the basement office";
+      sue.interruptibility = "busy";
+      sue.statusSetAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      sue.statusExpiresAt = new Date(Date.now() - 60 * 1000).toISOString();
+    });
+    const household = await store.getPublic();
+    const sue = household.people.find((person) => person.id === "sue");
+    assert.equal(sue?.message, "Open");
+    assert.equal(sue?.interruptibility, "available");
+    assert.equal(sue?.statusExpiresAt, null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

@@ -4,7 +4,7 @@ A project to let others know whether or not I am available.
 
 A portrait phone board for four people. Each bar shows a name down the left edge, a background that person chose, what they are up to, and an icon for whether they can be interrupted. Tap a bar to see that person's day. Presets apply a message and an icon in one tap, and each person can edit their own.
 
-Patrick Hoeffel and Sue are named. The other two start as Person 3 and Person 4. Rename them in the bar; the new names are shared.
+The bars start labeled Pat, Sue, Jon, and Sam. Patrick and Sue are the first two. Jon and Sam are the default side labels for the other two, and each person can change the name on their own bar.
 
 ## Run
 
@@ -32,7 +32,9 @@ Production is a single process: `node dist/server.js`. It listens on `PORT` (Clo
 
 Phones share one household record: names, background color or photo, message, interruptibility, presets, the day schedule, and an optional private Google Calendar iCal link. The browser does not keep that record. It only remembers vibrate-on-change and 12-hour or 24-hour time (`localStorage` key `household-device-v1`).
 
-Patrick and Sue start with sample day blocks. The UI labels them Example. They are not from a calendar, and they do not change anyone's status. Person 3 and Person 4 are placeholders. Rename them in the app.
+Pat and Sue start with sample day blocks. The UI labels them Example. They are not from a calendar, and they do not change anyone's status.
+
+The time on a bar is when the current message or interruptibility was set, date and time together. Changing a name or background does not move it. Each person can set a default status and a duration in minutes. When that time has passed, the next time the board is opened or refreshed, the status returns to their default. There is no timer running in the background.
 
 ### Local development
 
