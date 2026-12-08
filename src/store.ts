@@ -17,12 +17,39 @@ export class StoreError extends Error {
   }
 }
 
+export type StoreKind = "file" | "firestore";
+
 export type Store = {
-  file: string;
-  getPublic(): Household;
-  readStored(): StoredHousehold;
+  kind: StoreKind;
+  /** Where this process reads and writes household data. No secrets. */
+  location: string;
+  getPublic(): Promise<Household>;
+  readStored(): Promise<StoredHousehold>;
   update(mutator: (data: StoredHousehold) => void): Promise<Household>;
 };
+
+/**
+ * Firestore when Firebase credentials are configured or this process is on Cloud Run.
+ * A local JSON file otherwise, so the app runs without a Google project.
+ * DATA_STORE=file or DATA_STORE=firestore overrides that choice.
+ */
+export function selectStoreKind(env: NodeJS.ProcessEnv = process.env): StoreKind {
+  const explicit = env.DATA_STORE?.trim().toLowerCase();
+  if (explicit === "file" || explicit === "local") return "file";
+  if (explicit === "firestore") return "firestore";
+  if (explicit) throw new StoreError('DATA_STORE must be "file" or "firestore"');
+  if (env.FIREBASE_SERVICE_ACCOUNT?.trim()) return "firestore";
+  if (env.GOOGLE_APPLICATION_CREDENTIALS?.trim()) return "firestore";
+  if (env.K_SERVICE?.trim()) return "firestore";
+  return "file";
+}
+
+export async function openStore(moduleUrl: string): Promise<Store> {
+  const kind = selectStoreKind(process.env);
+  if (kind === "file") return createStore(defaultDataFile(moduleUrl));
+  const { createFirestoreStore } = await import("./firestore.ts");
+  return createFirestoreStore();
+}
 
 export function defaultDataFile(moduleUrl: string): string {
   if (process.env.DATA_FILE) return path.resolve(process.env.DATA_FILE);
@@ -52,11 +79,12 @@ export function createStore(file: string): Store {
   };
 
   return {
-    file,
-    getPublic() {
+    kind: "file",
+    location: file,
+    async getPublic() {
       return toPublic(load());
     },
-    readStored() {
+    async readStored() {
       return structuredClone(load());
     },
     update(mutator) {

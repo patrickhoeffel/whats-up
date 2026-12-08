@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { createStore } from "../src/store.ts";
+import { createStore, selectStoreKind } from "../src/store.ts";
 
 const dirs: string[] = [];
 
@@ -17,11 +17,23 @@ function tempFile(): string {
   return path.join(dir, "household.json");
 }
 
+describe("store selection", () => {
+  it("uses the local file unless Firebase credentials or Cloud Run are configured", () => {
+    assert.equal(selectStoreKind({}), "file");
+    assert.equal(selectStoreKind({ DATA_STORE: "file", K_SERVICE: "whats-up" }), "file");
+    assert.equal(selectStoreKind({ DATA_STORE: "firestore" }), "firestore");
+    assert.equal(selectStoreKind({ FIREBASE_SERVICE_ACCOUNT: "{\"project_id\":\"example\"}" }), "firestore");
+    assert.equal(selectStoreKind({ GOOGLE_APPLICATION_CREDENTIALS: "/tmp/key.json" }), "firestore");
+    assert.equal(selectStoreKind({ K_SERVICE: "whats-up" }), "firestore");
+    assert.throws(() => selectStoreKind({ DATA_STORE: "sqlite" }), /DATA_STORE/);
+  });
+});
+
 describe("household file", () => {
-  it("seeds four people and keeps edits in the file", () => {
+  it("seeds four people and keeps edits in the file", async () => {
     const file = tempFile();
     const store = createStore(file);
-    const first = store.getPublic();
+    const first = await store.getPublic();
     assert.deepEqual(
       first.people.map((person) => person.name),
       ["Patrick Hoeffel", "Sue", "Person 3", "Person 4"],
@@ -29,20 +41,18 @@ describe("household file", () => {
     assert.equal(first.people[1]?.events.every((event) => event.source === "example"), true);
     assert.equal(JSON.stringify(first).includes("calendarUrl"), false);
 
-    return store
-      .update((data) => {
-        const sue = data.people.find((person) => person.id === "sue");
-        if (!sue) throw new Error("missing Sue");
-        sue.message = "Upstairs";
-        sue.calendarUrl = "https://calendar.google.com/calendar/ical/sue/private-SECRET/basic.ics";
-      })
-      .then((updated) => {
-        assert.equal(updated.people.find((person) => person.id === "sue")?.message, "Upstairs");
-        assert.equal(updated.people.find((person) => person.id === "sue")?.calendarConnected, true);
-        assert.equal(JSON.stringify(updated).includes("SECRET"), false);
-        const reopened = createStore(file).getPublic();
-        assert.equal(reopened.people.find((person) => person.id === "sue")?.message, "Upstairs");
-        assert.equal(reopened.revision, updated.revision);
-      });
+    const updated = await store.update((data) => {
+      const sue = data.people.find((person) => person.id === "sue");
+      if (!sue) throw new Error("missing Sue");
+      sue.message = "Upstairs";
+      sue.calendarUrl = "https://calendar.google.com/calendar/ical/sue/private-SECRET/basic.ics";
+    });
+    assert.equal(updated.people.find((person) => person.id === "sue")?.message, "Upstairs");
+    assert.equal(updated.people.find((person) => person.id === "sue")?.calendarConnected, true);
+    assert.equal(JSON.stringify(updated).includes("SECRET"), false);
+    const reopened = await createStore(file).getPublic();
+    assert.equal(reopened.people.find((person) => person.id === "sue")?.message, "Upstairs");
+    assert.equal(reopened.revision, updated.revision);
+    assert.equal(store.kind, "file");
   });
 });

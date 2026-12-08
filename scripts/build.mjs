@@ -11,6 +11,7 @@ await esbuild.build({
   outfile: "dist/server.js",
   target: "node22",
   legalComments: "none",
+  external: ["firebase-admin", "firebase-admin/app", "firebase-admin/firestore"],
 });
 
 await esbuild.build({

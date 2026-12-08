@@ -8,8 +8,8 @@ import {
   backgroundField,
   cleanText,
   createStore,
-  defaultDataFile,
   eventField,
+  openStore,
   presetField,
   StoreError,
 } from "./store.ts";
@@ -29,8 +29,9 @@ export class HttpError extends Error {
   }
 }
 
-export function createHouseholdServer(options: { dataFile: string; publicDir: string }) {
-  const store = createStore(options.dataFile);
+export function createHouseholdServer(options: { publicDir: string; dataFile?: string; store?: Store }) {
+  if (!options.store && !options.dataFile) throw new Error("A data file or store is required");
+  const store = options.store ?? createStore(options.dataFile ?? "");
   const server = http.createServer((req, res) => {
     void handle(req, res, store, options.publicDir).catch((error: unknown) => {
       if (res.headersSent) return;
@@ -59,12 +60,12 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   const method = req.method || "GET";
 
   if (url.pathname === "/api/health" && method === "GET") {
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 200, { ok: true, store: store.kind });
     return;
   }
 
   if (url.pathname === "/api/household" && method === "GET") {
-    const household = store.getPublic();
+    const household = await store.getPublic();
     const since = url.searchParams.get("since");
     if (since !== null && Number(since) === household.revision) {
       sendEmpty(res, 204);
@@ -205,7 +206,7 @@ function mustPerson(data: StoredHousehold, id: string): StoredPerson {
 
 async function refreshPerson(store: Store, id: string) {
   if (!PERSON_IDS.includes(id as (typeof PERSON_IDS)[number])) throw new HttpError(404, "No such person");
-  const existing = store.readStored().people.find((person) => person.id === id);
+  const existing = (await store.readStored()).people.find((person) => person.id === id);
   if (!existing) throw new HttpError(404, "No such person");
   if (!existing.calendarUrl) throw new HttpError(400, "No calendar link is saved for this person");
   const url = existing.calendarUrl;
@@ -236,7 +237,7 @@ async function refreshPerson(store: Store, id: string) {
 async function refreshAll(store: Store): Promise<void> {
   let ids: string[] = [];
   try {
-    ids = store.readStored().people.filter((person) => person.calendarUrl).map((person) => person.id);
+    ids = (await store.readStored()).people.filter((person) => person.calendarUrl).map((person) => person.id);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     return;
@@ -400,7 +401,7 @@ function baseHeaders(): Record<string, string> {
   };
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const port = Number(process.env.PORT || 8787);
   const host = process.env.HOST || "0.0.0.0";
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -413,10 +414,11 @@ function main(): void {
     console.error(`Frontend is missing at ${publicDir}. Run npm run build.`);
     process.exit(1);
   }
-  const dataFile = defaultDataFile(import.meta.url);
-  const app = createHouseholdServer({ dataFile, publicDir });
+  let app: ReturnType<typeof createHouseholdServer>;
   try {
-    app.store.getPublic();
+    const store = await openStore(import.meta.url);
+    app = createHouseholdServer({ publicDir, store });
+    await app.store.getPublic();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
@@ -428,7 +430,7 @@ function main(): void {
   });
   app.server.listen(port, host, () => {
     console.log(`Household status at http://${host}:${port}`);
-    console.log(`Shared data file: ${dataFile}`);
+    console.log(`Shared data: ${app.store.location}`);
   });
   const timer = setInterval(() => {
     void app.refreshCalendars();
