@@ -57,7 +57,7 @@ Do not commit a service account key. `service-account*.json` and `*firebase-admi
 
 The container is the `Dockerfile` in this repo. Cloud Run injects `PORT`. The workflow also sets `DATA_STORE=firestore` and `GOOGLE_CLOUD_PROJECT` from `GCP_PROJECT_ID`.
 
-Set these in the GitHub repository settings for `patrickhoeffel/whats-up`. Names are placeholders. Use your own project.
+Set these in the GitHub repository settings for `patrickhoeffel/whats-up`. Names are placeholders. Use your own project. Under Settings → Actions → General → Workflow permissions, allow Actions to read repository contents so the checkout step can see this private repo.
 
 | Name | Kind | What to put |
 | --- | --- | --- |
