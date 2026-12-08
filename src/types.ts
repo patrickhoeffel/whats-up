@@ -1,0 +1,73 @@
+export const INTERRUPT_ORDER = ["available", "busy", "dnd"] as const;
+
+export type Interruptibility = (typeof INTERRUPT_ORDER)[number];
+
+export type EventSource = "example" | "manual" | "google";
+
+export type Background = {
+  color: string;
+  image: string | null;
+};
+
+export type Preset = {
+  id: string;
+  label: string;
+  message: string;
+  interruptibility: Interruptibility;
+};
+
+/**
+ * A block on someone's day.
+ * Examples are wall-clock samples (startTime/endTime) shown every day and labeled in the UI.
+ * Manual blocks are a household member's plan for `date`.
+ * Google blocks are instants from a pasted iCal link, or all-day dates.
+ */
+export type DayEvent = {
+  id: string;
+  title: string;
+  allDay: boolean;
+  interruptibility: Interruptibility | null;
+  source: EventSource;
+  date: string | null;
+  endDate: string | null;
+  startTime: string | null;
+  endTime: string | null;
+  start: string | null;
+  end: string | null;
+};
+
+export type Person = {
+  id: string;
+  name: string;
+  message: string;
+  interruptibility: Interruptibility;
+  followCalendar: boolean;
+  background: Background;
+  presets: Preset[];
+  events: DayEvent[];
+  examplesCleared: boolean;
+  calendarConnected: boolean;
+  calendarError: string | null;
+  calendarLoadedAt: string | null;
+  updatedAt: string | null;
+};
+
+/** What the server writes. The secret iCal URL never goes out on the API. */
+export type StoredPerson = Omit<Person, "calendarConnected"> & {
+  calendarUrl: string;
+};
+
+export type StoredHousehold = {
+  version: 1;
+  revision: number;
+  people: StoredPerson[];
+};
+
+export type Household = {
+  revision: number;
+  people: Person[];
+};
+
+export const PERSON_IDS = ["patrick", "sue", "person-3", "person-4"] as const;
+
+export type PersonId = (typeof PERSON_IDS)[number];

@@ -1,0 +1,441 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isAllowedCalendarRedirect, isAllowedCalendarUrl, occurrencesFromIcs } from "./schedule.ts";
+import type { CalendarOccurrence } from "./schedule.ts";
+import {
+  backgroundField,
+  cleanText,
+  createStore,
+  defaultDataFile,
+  eventField,
+  presetField,
+  StoreError,
+} from "./store.ts";
+import type { DayEvent, StoredHousehold, StoredPerson } from "./types.ts";
+import { PERSON_IDS } from "./types.ts";
+import type { Store } from "./store.ts";
+
+const JSON_LIMIT = 1_200_000;
+const ICS_LIMIT = 2_000_000;
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "HttpError";
+    this.status = status;
+  }
+}
+
+export function createHouseholdServer(options: { dataFile: string; publicDir: string }) {
+  const store = createStore(options.dataFile);
+  const server = http.createServer((req, res) => {
+    void handle(req, res, store, options.publicDir).catch((error: unknown) => {
+      if (res.headersSent) return;
+      if (error instanceof HttpError) {
+        sendJson(res, error.status, { error: error.message });
+        return;
+      }
+      if (error instanceof StoreError) {
+        console.error(error.message);
+        sendJson(res, 500, { error: "Household data file needs attention. Check the server log." });
+        return;
+      }
+      console.error(error);
+      sendJson(res, 500, { error: "Something went wrong" });
+    });
+  });
+  return {
+    server,
+    store,
+    refreshCalendars: () => refreshAll(store),
+  };
+}
+
+async function handle(req: http.IncomingMessage, res: http.ServerResponse, store: Store, publicDir: string): Promise<void> {
+  const url = new URL(req.url || "/", "http://localhost");
+  const method = req.method || "GET";
+
+  if (url.pathname === "/api/health" && method === "GET") {
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (url.pathname === "/api/household" && method === "GET") {
+    const household = store.getPublic();
+    const since = url.searchParams.get("since");
+    if (since !== null && Number(since) === household.revision) {
+      sendEmpty(res, 204);
+      return;
+    }
+    sendJson(res, 200, household);
+    return;
+  }
+
+  const personMatch = /^\/api\/people\/([a-z0-9-]+)$/.exec(url.pathname);
+  const calendarMatch = /^\/api\/people\/([a-z0-9-]+)\/calendar$/.exec(url.pathname);
+  const refreshMatch = /^\/api\/people\/([a-z0-9-]+)\/calendar\/refresh$/.exec(url.pathname);
+
+  if (personMatch && method === "PATCH") {
+    const body = await readJson(req);
+    const household = await store.update((data) => {
+      const person = mustPerson(data, personMatch[1] ?? "");
+      const changed = applyPatch(person, body);
+      if (changed) person.updatedAt = new Date().toISOString();
+    });
+    sendJson(res, 200, household);
+    return;
+  }
+
+  if (calendarMatch && method === "PUT") {
+    const body = await readJson(req);
+    const raw = body && typeof body === "object" && "url" in body ? (body as { url?: unknown }).url : "";
+    const calendarUrl = typeof raw === "string" ? raw.trim() : "";
+    if (!isAllowedCalendarUrl(calendarUrl)) {
+      throw new HttpError(400, "Paste an https://calendar.google.com secret iCal address.");
+    }
+    await store.update((data) => {
+      const person = mustPerson(data, calendarMatch[1] ?? "");
+      person.calendarUrl = calendarUrl;
+      person.calendarError = null;
+    });
+    sendJson(res, 200, await refreshPerson(store, calendarMatch[1] ?? ""));
+    return;
+  }
+
+  if (calendarMatch && method === "DELETE") {
+    const household = await store.update((data) => {
+      const person = mustPerson(data, calendarMatch[1] ?? "");
+      person.calendarUrl = "";
+      person.calendarError = null;
+      person.calendarLoadedAt = null;
+      person.followCalendar = false;
+      person.events = person.events.filter((event) => event.source !== "google");
+    });
+    sendJson(res, 200, household);
+    return;
+  }
+
+  if (refreshMatch && method === "POST") {
+    sendJson(res, 200, await refreshPerson(store, refreshMatch[1] ?? ""));
+    return;
+  }
+
+  if (url.pathname.startsWith("/api/")) {
+    throw new HttpError(404, "Not found");
+  }
+
+  if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "Method not allowed");
+  serveStatic(res, publicDir, url.pathname, method === "HEAD");
+}
+
+function applyPatch(person: StoredPerson, body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Expected an object");
+  const patch = body as Record<string, unknown>;
+  let statusChanged = false;
+
+  if ("name" in patch) {
+    const name = cleanText(patch.name, 40);
+    if (!name) throw new HttpError(400, "Name can't be empty");
+    person.name = name;
+    statusChanged = true;
+  }
+  if ("message" in patch) {
+    if (typeof patch.message !== "string") throw new HttpError(400, "Message is invalid");
+    person.message = cleanText(patch.message, 140);
+    statusChanged = true;
+  }
+  if ("interruptibility" in patch) {
+    if (patch.interruptibility !== "available" && patch.interruptibility !== "busy" && patch.interruptibility !== "dnd") {
+      throw new HttpError(400, "Interruptibility is invalid");
+    }
+    person.interruptibility = patch.interruptibility;
+    statusChanged = true;
+  }
+  if ("followCalendar" in patch) {
+    if (typeof patch.followCalendar !== "boolean") throw new HttpError(400, "followCalendar is invalid");
+    person.followCalendar = patch.followCalendar;
+    statusChanged = true;
+  }
+  if ("background" in patch) {
+    const background = backgroundField(patch.background);
+    if (!background) throw new HttpError(400, "Background is invalid");
+    person.background = background;
+    statusChanged = true;
+  }
+  if ("presets" in patch) {
+    if (!Array.isArray(patch.presets) || patch.presets.length > 8) throw new HttpError(400, "Presets are invalid");
+    person.presets = patch.presets.map((item) => {
+      const preset = presetField(item);
+      if (!preset) throw new HttpError(400, "A preset is invalid");
+      return preset;
+    });
+  }
+  if ("examplesCleared" in patch) {
+    if (typeof patch.examplesCleared !== "boolean") throw new HttpError(400, "examplesCleared is invalid");
+    person.examplesCleared = patch.examplesCleared;
+    if (person.examplesCleared) person.events = person.events.filter((event) => event.source !== "example");
+  }
+  if ("events" in patch) {
+    if (!Array.isArray(patch.events)) throw new HttpError(400, "Events are invalid");
+    const incoming: DayEvent[] = [];
+    for (const item of patch.events) {
+      if (item && typeof item === "object" && (item as { source?: unknown }).source === "google") continue;
+      const event = eventField(item, false);
+      if (!event) throw new HttpError(400, "A day event is invalid");
+      if (person.examplesCleared && event.source === "example") continue;
+      incoming.push(event);
+    }
+    const google = person.events.filter((event) => event.source === "google");
+    if (incoming.length + google.length > 80) throw new HttpError(400, "Too many events");
+    person.events = [...incoming, ...google];
+  }
+
+  return statusChanged;
+}
+
+function mustPerson(data: StoredHousehold, id: string): StoredPerson {
+  if (!PERSON_IDS.includes(id as (typeof PERSON_IDS)[number])) throw new HttpError(404, "No such person");
+  const person = data.people.find((item) => item.id === id);
+  if (!person) throw new HttpError(404, "No such person");
+  return person;
+}
+
+async function refreshPerson(store: Store, id: string) {
+  if (!PERSON_IDS.includes(id as (typeof PERSON_IDS)[number])) throw new HttpError(404, "No such person");
+  const existing = store.readStored().people.find((person) => person.id === id);
+  if (!existing) throw new HttpError(404, "No such person");
+  if (!existing.calendarUrl) throw new HttpError(400, "No calendar link is saved for this person");
+  const url = existing.calendarUrl;
+  try {
+    const ics = await fetchIcs(url);
+    const now = Date.now();
+    const occurrences = occurrencesFromIcs(ics, new Date(now - 36 * 60 * 60 * 1000), new Date(now + 72 * 60 * 60 * 1000));
+    const googleEvents = occurrences.map((occurrence, index) => googleEvent(occurrence, index));
+    return await store.update((data) => {
+      const person = mustPerson(data, id);
+      if (person.calendarUrl !== url) return;
+      const kept = person.events.filter((event) => event.source !== "google");
+      person.events = [...kept, ...googleEvents].slice(0, 80);
+      person.calendarError = null;
+      person.calendarLoadedAt = new Date().toISOString();
+    });
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 400) throw error;
+    console.error(`Calendar refresh failed for ${id}`);
+    return store.update((data) => {
+      const person = data.people.find((item) => item.id === id);
+      if (!person || person.calendarUrl !== url) return;
+      person.calendarError = "Could not load that calendar. The link stays saved — try Refresh.";
+    });
+  }
+}
+
+async function refreshAll(store: Store): Promise<void> {
+  let ids: string[] = [];
+  try {
+    ids = store.readStored().people.filter((person) => person.calendarUrl).map((person) => person.id);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    return;
+  }
+  for (const id of ids) {
+    try {
+      await refreshPerson(store, id);
+    } catch {
+      console.error(`Calendar refresh failed for ${id}`);
+    }
+  }
+}
+
+function googleEvent(occurrence: CalendarOccurrence, index: number): DayEvent {
+  const stamp = occurrence.allDay ? (occurrence.date ?? "") : occurrence.start.toISOString();
+  return {
+    id: `g${fnv(`${index}|${occurrence.title}|${stamp}`)}`,
+    title: cleanText(occurrence.title, 80) || "(No title)",
+    allDay: occurrence.allDay,
+    interruptibility: null,
+    source: "google",
+    date: occurrence.date,
+    endDate: occurrence.endDate,
+    startTime: null,
+    endTime: null,
+    start: occurrence.allDay ? null : occurrence.start.toISOString(),
+    end: occurrence.allDay ? null : occurrence.end.toISOString(),
+  };
+}
+
+function fnv(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+async function fetchIcs(startUrl: string): Promise<string> {
+  let current = startUrl;
+  for (let hop = 0; hop < 3; hop += 1) {
+    const allowed = hop === 0 ? isAllowedCalendarUrl(current) : isAllowedCalendarRedirect(current);
+    if (!allowed) throw new HttpError(400, "Paste an https://calendar.google.com secret iCal address.");
+    const response = await fetch(current, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(12_000),
+      headers: { accept: "text/calendar, text/plain, */*", "user-agent": "HouseholdStatus/1.0" },
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) throw new Error("Calendar redirect had no destination");
+      current = new URL(location, current).toString();
+      continue;
+    }
+    if (!response.ok) throw new Error("Calendar download failed");
+    return await readLimitedText(response, ICS_LIMIT);
+  }
+  throw new Error("Calendar redirect was too long");
+}
+
+async function readLimitedText(response: Response, limit: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (text.length > limit) throw new Error("Calendar feed is too large");
+    return text;
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel();
+      throw new Error("Calendar feed is too large");
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(concatBytes(chunks));
+}
+
+function concatBytes(chunks: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function readJson(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > JSON_LIMIT) throw new HttpError(413, "That update is too large");
+    chunks.push(buffer);
+  }
+  if (size === 0) return {};
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "Expected JSON");
+  }
+}
+
+function serveStatic(res: http.ServerResponse, publicDir: string, pathname: string, head: boolean): void {
+  const rel = pathname === "/" ? "index.html" : decodeURIComponent(pathname).replace(/^\/+/, "");
+  if (!rel || rel.includes("\0")) throw new HttpError(404, "Not found");
+  const root = path.resolve(publicDir);
+  const file = path.resolve(root, rel);
+  if (file !== root && !file.startsWith(root + path.sep)) throw new HttpError(404, "Not found");
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new HttpError(404, "Not found");
+  const ext = path.extname(file);
+  const types: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+  };
+  const type = types[ext];
+  if (!type) throw new HttpError(404, "Not found");
+  res.writeHead(200, {
+    "content-type": type,
+    "cache-control": "no-cache",
+    ...baseHeaders(),
+  });
+  if (head) {
+    res.end();
+    return;
+  }
+  fs.createReadStream(file).pipe(res);
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "content-length": Buffer.byteLength(payload),
+    ...baseHeaders(),
+  });
+  res.end(payload);
+}
+
+function sendEmpty(res: http.ServerResponse, status: number): void {
+  res.writeHead(status, { "cache-control": "no-store", ...baseHeaders() });
+  res.end();
+}
+
+function baseHeaders(): Record<string, string> {
+  return {
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "no-referrer",
+    "content-security-policy":
+      "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'",
+  };
+}
+
+function main(): void {
+  const port = Number(process.env.PORT || 8787);
+  const host = process.env.HOST || "0.0.0.0";
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error("PORT must be a number from 1 to 65535");
+    process.exit(1);
+  }
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const publicDir = process.env.PUBLIC_DIR ? path.resolve(process.env.PUBLIC_DIR) : path.join(here, "public");
+  if (!fs.existsSync(path.join(publicDir, "index.html"))) {
+    console.error(`Frontend is missing at ${publicDir}. Run npm run build.`);
+    process.exit(1);
+  }
+  const dataFile = defaultDataFile(import.meta.url);
+  const app = createHouseholdServer({ dataFile, publicDir });
+  try {
+    app.store.getPublic();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  }
+  app.server.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EADDRINUSE") console.error(`Port ${port} is already in use.`);
+    else console.error(error);
+    process.exit(1);
+  });
+  app.server.listen(port, host, () => {
+    console.log(`Household status at http://${host}:${port}`);
+    console.log(`Shared data file: ${dataFile}`);
+  });
+  const timer = setInterval(() => {
+    void app.refreshCalendars();
+  }, 10 * 60 * 1000);
+  timer.unref();
+  void app.refreshCalendars();
+}
+
+const entry = process.argv[1];
+if (entry && path.resolve(entry) === fileURLToPath(import.meta.url)) main();

@@ -1,0 +1,21 @@
+{
+  "name": "household-status",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "start": "node dist/server.js",
+    "prestart": "npm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "TZ=UTC node --experimental-strip-types --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.1",
+    "esbuild": "^0.25.12",
+    "typescript": "^5.9.3"
+  }
+}

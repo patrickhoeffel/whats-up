@@ -1,0 +1,387 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { DayEvent, Household, Person, StoredHousehold, StoredPerson } from "./types.ts";
+import { PERSON_IDS } from "./types.ts";
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+const IMAGE_RE = /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i;
+
+export class StoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StoreError";
+  }
+}
+
+export type Store = {
+  file: string;
+  getPublic(): Household;
+  readStored(): StoredHousehold;
+  update(mutator: (data: StoredHousehold) => void): Promise<Household>;
+};
+
+export function defaultDataFile(moduleUrl: string): string {
+  if (process.env.DATA_FILE) return path.resolve(process.env.DATA_FILE);
+  const here = path.dirname(fileURLToPath(moduleUrl));
+  return path.join(here, "..", "data", "household.json");
+}
+
+export function createStore(file: string): Store {
+  let cache: StoredHousehold | null = null;
+  let chain: Promise<void> = Promise.resolve();
+
+  const load = (): StoredHousehold => {
+    if (cache) return cache;
+    if (!fs.existsSync(file)) {
+      cache = defaultHousehold();
+      writeDisk(file, cache);
+      return cache;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+      throw new StoreError(`Could not read household data at ${file}`);
+    }
+    cache = validateStored(parsed);
+    return cache;
+  };
+
+  return {
+    file,
+    getPublic() {
+      return toPublic(load());
+    },
+    readStored() {
+      return structuredClone(load());
+    },
+    update(mutator) {
+      const run = chain.then(() => {
+        const data = structuredClone(load());
+        mutator(data);
+        data.revision += 1;
+        const validated = validateStored(data);
+        cache = validated;
+        writeDisk(file, validated);
+        return toPublic(validated);
+      });
+      chain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
+  };
+}
+
+export function toPublic(data: StoredHousehold): Household {
+  return {
+    revision: data.revision,
+    people: data.people.map((person) => ({
+      id: person.id,
+      name: person.name,
+      message: person.message,
+      interruptibility: person.interruptibility,
+      followCalendar: person.followCalendar,
+      background: { color: person.background.color, image: person.background.image },
+      presets: person.presets.map((preset) => ({ ...preset })),
+      events: person.events.map((event) => ({ ...event })),
+      examplesCleared: person.examplesCleared,
+      calendarConnected: person.calendarUrl.length > 0,
+      calendarError: person.calendarError,
+      calendarLoadedAt: person.calendarLoadedAt,
+      updatedAt: person.updatedAt,
+    })),
+  };
+}
+
+export function defaultHousehold(): StoredHousehold {
+  return {
+    version: 1,
+    revision: 1,
+    people: [patrick(), sue(), placeholder("person-3", "Person 3", "#245743", "Home", "available"), placeholder("person-4", "Person 4", "#7a4e16", "Out", "busy")],
+  };
+}
+
+function patrick(): StoredPerson {
+  return {
+    id: "patrick",
+    name: "Patrick Hoeffel",
+    message: "At my desk",
+    interruptibility: "available",
+    followCalendar: false,
+    background: { color: "#1a4a58", image: null },
+    presets: [
+      preset("patrick-desk", "At my desk", "At my desk", "available"),
+      preset("patrick-meeting", "In a meeting", "In a meeting", "busy"),
+      preset("patrick-heads", "Heads down", "Heads down — message me", "dnd"),
+      preset("patrick-out", "Out", "Out of the house", "busy"),
+    ],
+    events: [
+      example("patrick-ex-1", "Standup", "09:00", "09:30", "busy"),
+      example("patrick-ex-2", "Lunch", "12:30", "13:15", "available"),
+    ],
+    examplesCleared: false,
+    calendarUrl: "",
+    calendarError: null,
+    calendarLoadedAt: null,
+    updatedAt: null,
+  };
+}
+
+function sue(): StoredPerson {
+  return {
+    id: "sue",
+    name: "Sue",
+    message: "In the basement office",
+    interruptibility: "busy",
+    followCalendar: false,
+    background: { color: "#7c3a45", image: null },
+    presets: [
+      preset("sue-office", "In the office", "In the basement office", "busy"),
+      preset("sue-deep", "Deep work", "Deep work — door closed", "dnd"),
+      preset("sue-knock", "Come knock", "Free for a bit — come knock", "available"),
+      preset("sue-up", "Upstairs", "Done in the office", "available"),
+    ],
+    events: [
+      example("sue-ex-1", "Client work, door closed", "09:30", "12:00", "dnd"),
+      example("sue-ex-2", "Calls", "15:00", "16:30", "busy"),
+    ],
+    examplesCleared: false,
+    calendarUrl: "",
+    calendarError: null,
+    calendarLoadedAt: null,
+    updatedAt: null,
+  };
+}
+
+function placeholder(
+  id: string,
+  name: string,
+  color: string,
+  message: string,
+  interruptibility: StoredPerson["interruptibility"],
+): StoredPerson {
+  return {
+    id,
+    name,
+    message,
+    interruptibility,
+    followCalendar: false,
+    background: { color, image: null },
+    presets: [
+      preset(`${id}-home`, "Home", "Home", "available"),
+      preset(`${id}-out`, "Out", "Out", "busy"),
+      preset(`${id}-asleep`, "Asleep", "Asleep", "dnd"),
+    ],
+    events: [],
+    examplesCleared: false,
+    calendarUrl: "",
+    calendarError: null,
+    calendarLoadedAt: null,
+    updatedAt: null,
+  };
+}
+
+function preset(
+  id: string,
+  label: string,
+  message: string,
+  interruptibility: StoredPerson["interruptibility"],
+): StoredPerson["presets"][number] {
+  return { id, label, message, interruptibility };
+}
+
+function example(
+  id: string,
+  title: string,
+  startTime: string,
+  endTime: string,
+  interruptibility: StoredPerson["interruptibility"],
+): DayEvent {
+  return {
+    id,
+    title,
+    allDay: false,
+    interruptibility,
+    source: "example",
+    date: null,
+    endDate: null,
+    startTime,
+    endTime,
+    start: null,
+    end: null,
+  };
+}
+
+function writeDisk(file: string, data: StoredHousehold): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+export function validateStored(data: unknown): StoredHousehold {
+  if (!data || typeof data !== "object") throw new StoreError("Household file is not an object");
+  const record = data as Record<string, unknown>;
+  if (record.version !== 1) throw new StoreError("Unsupported household file version");
+  if (typeof record.revision !== "number" || !Number.isInteger(record.revision) || record.revision < 1) {
+    throw new StoreError("Household revision is invalid");
+  }
+  if (!Array.isArray(record.people) || record.people.length !== PERSON_IDS.length) {
+    throw new StoreError("Household file must contain four people");
+  }
+  const people = record.people.map((person) => validatePerson(person));
+  const ids = people.map((person) => person.id);
+  for (const id of PERSON_IDS) {
+    if (!ids.includes(id)) throw new StoreError(`Household file is missing ${id}`);
+  }
+  return { version: 1, revision: record.revision, people };
+}
+
+function validatePerson(value: unknown): StoredPerson {
+  if (!value || typeof value !== "object") throw new StoreError("A person record is invalid");
+  const person = value as Record<string, unknown>;
+  const id = stringField(person.id, 64);
+  if (!id || !PERSON_IDS.includes(id as (typeof PERSON_IDS)[number])) throw new StoreError("Unknown person id");
+  const name = cleanText(person.name, 40);
+  if (!name) throw new StoreError("A person needs a name");
+  const message = typeof person.message === "string" ? cleanText(person.message, 140) : "";
+  const interruptibility = interruptField(person.interruptibility);
+  if (!interruptibility) throw new StoreError("Interruptibility is invalid");
+  if (typeof person.followCalendar !== "boolean") throw new StoreError("followCalendar is invalid");
+  const background = backgroundField(person.background);
+  if (!background) throw new StoreError("Background is invalid");
+  if (!Array.isArray(person.presets) || person.presets.length > 8) throw new StoreError("Presets are invalid");
+  const presets = person.presets.map((preset) => {
+    const parsed = presetField(preset);
+    if (!parsed) throw new StoreError("A preset is invalid");
+    return parsed;
+  });
+  if (!Array.isArray(person.events) || person.events.length > 80) throw new StoreError("Day events are invalid");
+  const events = person.events.map((event) => {
+    const parsed = eventField(event, true);
+    if (!parsed) throw new StoreError("A day event is invalid");
+    return parsed;
+  });
+  if (typeof person.examplesCleared !== "boolean") throw new StoreError("examplesCleared is invalid");
+  const calendarUrl = typeof person.calendarUrl === "string" ? person.calendarUrl.trim().slice(0, 500) : "";
+  const calendarError =
+    person.calendarError === null ? null : typeof person.calendarError === "string" ? cleanText(person.calendarError, 160) : null;
+  const calendarLoadedAt = stampField(person.calendarLoadedAt);
+  const updatedAt = stampField(person.updatedAt);
+  if (calendarLoadedAt === undefined || updatedAt === undefined) throw new StoreError("A timestamp is invalid");
+  return {
+    id,
+    name,
+    message,
+    interruptibility,
+    followCalendar: person.followCalendar,
+    background,
+    presets,
+    events,
+    examplesCleared: person.examplesCleared,
+    calendarUrl,
+    calendarError,
+    calendarLoadedAt,
+    updatedAt,
+  };
+}
+
+export function cleanText(value: unknown, max: number): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+export function backgroundField(value: unknown): Person["background"] | null {
+  if (!value || typeof value !== "object") return null;
+  const background = value as { color?: unknown; image?: unknown };
+  if (typeof background.color !== "string" || !COLOR_RE.test(background.color)) return null;
+  if (background.image === null) return { color: background.color.toLowerCase(), image: null };
+  if (typeof background.image !== "string" || background.image.length > 500_000 || !IMAGE_RE.test(background.image)) return null;
+  return { color: background.color.toLowerCase(), image: background.image };
+}
+
+export function presetField(value: unknown): Person["presets"][number] | null {
+  if (!value || typeof value !== "object") return null;
+  const preset = value as Record<string, unknown>;
+  if (typeof preset.id !== "string" || !ID_RE.test(preset.id)) return null;
+  const label = cleanText(preset.label, 24);
+  if (!label) return null;
+  const message = cleanText(preset.message, 140);
+  const interruptibility = interruptField(preset.interruptibility);
+  if (!interruptibility) return null;
+  return { id: preset.id, label, message, interruptibility };
+}
+
+export function eventField(value: unknown, allowGoogle: boolean): DayEvent | null {
+  if (!value || typeof value !== "object") return null;
+  const event = value as Record<string, unknown>;
+  if (typeof event.id !== "string" || !ID_RE.test(event.id)) return null;
+  const title = cleanText(event.title, 80);
+  if (!title) return null;
+  if (event.source !== "example" && event.source !== "manual" && !(allowGoogle && event.source === "google")) return null;
+  if (typeof event.allDay !== "boolean") return null;
+  const interruptibility = event.interruptibility === null ? null : interruptField(event.interruptibility);
+  if (event.interruptibility !== null && !interruptibility) return null;
+  const date = nullableDate(event.date);
+  const endDate = nullableDate(event.endDate);
+  const startTime = nullableTime(event.startTime);
+  const endTime = nullableTime(event.endTime);
+  const start = nullableIso(event.start);
+  const end = nullableIso(event.end);
+  if (date === undefined || endDate === undefined || startTime === undefined || endTime === undefined || start === undefined || end === undefined) {
+    return null;
+  }
+  if (startTime && endTime && endTime <= startTime && !event.allDay) return null;
+  return {
+    id: event.id,
+    title,
+    allDay: event.allDay,
+    interruptibility: interruptibility ?? null,
+    source: event.source,
+    date,
+    endDate,
+    startTime,
+    endTime,
+    start,
+    end,
+  };
+}
+
+function interruptField(value: unknown): Person["interruptibility"] | null {
+  if (value === "available" || value === "busy" || value === "dnd") return value;
+  return null;
+}
+
+function stringField(value: unknown, max: number): string {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function nullableDate(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value === "string" && DATE_RE.test(value)) return value;
+  return undefined;
+}
+
+function nullableTime(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value === "string" && TIME_RE.test(value)) return value;
+  return undefined;
+}
+
+function nullableIso(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) return undefined;
+  return new Date(value).toISOString();
+}
+
+function stampField(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string" || Number.isNaN(Date.parse(value))) return undefined;
+  return new Date(value).toISOString();
+}
