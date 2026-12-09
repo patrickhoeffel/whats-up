@@ -254,6 +254,96 @@ export function displayedStatus(
   };
 }
 
+export type UpcomingChange = {
+  message: string;
+  interruptibility: Interruptibility;
+  at: Date;
+};
+
+/**
+ * The soonest real change after now.
+ * A timed status falls back to that person's default.
+ * With calendar follow on, the next Google event today (or the return to the saved status when the current one ends) counts.
+ * A block that person added for later today counts. Example blocks never do.
+ */
+export function upcomingChange(
+  person: Pick<
+    Person,
+    | "message"
+    | "interruptibility"
+    | "followCalendar"
+    | "events"
+    | "statusExpiresAt"
+    | "defaultMessage"
+    | "defaultInterruptibility"
+  >,
+  now: Date,
+): UpcomingChange | null {
+  const display = displayedStatus(person, now);
+  const candidates: UpcomingChange[] = [];
+  const nowMs = now.getTime();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+    if (!display.fromCalendar && person.statusExpiresAt) {
+    const at = Date.parse(person.statusExpiresAt);
+    consider(candidates, display, person.defaultMessage, person.defaultInterruptibility, at, nowMs);
+  }
+
+  const today = eventsForLocalDay(person.events, now).filter((event) => event.source !== "example" && !event.allDay);
+  if (person.followCalendar) {
+    const google = today.filter((event) => event.source === "google");
+    const current = google.find((event) => nowMin >= event.startMin && nowMin < event.endMin);
+    const later = google.filter((event) => event.startMin > nowMin).sort((a, b) => a.startMin - b.startMin);
+    if (current) {
+      const continuing = google.find(
+        (event) => event.id !== current.id && event.startMin <= current.endMin && event.endMin > current.endMin,
+      );
+      const at = atMinute(now, current.endMin).getTime();
+      if (continuing) consider(candidates, display, continuing.title, continuing.interruptibility ?? "busy", at, nowMs);
+      else consider(candidates, display, person.message, person.interruptibility, at, nowMs);
+    }
+    const next = later[0];
+    if (next && (!current || next.startMin < current.endMin)) {
+      consider(candidates, display, next.title, next.interruptibility ?? "busy", atMinute(now, next.startMin).getTime(), nowMs);
+    }
+  }
+
+  for (const event of today.filter((event) => event.source === "manual" && event.startMin > nowMin)) {
+    consider(
+      candidates,
+      display,
+      event.title,
+      event.interruptibility ?? person.interruptibility,
+      atMinute(now, event.startMin).getTime(),
+      nowMs,
+    );
+  }
+
+  candidates.sort((a, b) => a.at.getTime() - b.at.getTime());
+  return candidates[0] ?? null;
+}
+
+function consider(
+  candidates: UpcomingChange[],
+  display: DisplayedStatus,
+  message: string,
+  interruptibility: Interruptibility,
+  at: number,
+  nowMs: number,
+): void {
+  const trimmed = message.trim();
+  if (!trimmed || !Number.isFinite(at) || at <= nowMs) return;
+  if (trimmed === display.message.trim() && interruptibility === display.interruptibility) return;
+  candidates.push({ message: trimmed, interruptibility, at: new Date(at) });
+}
+
+function atMinute(now: Date, minute: number): Date {
+  const at = new Date(now);
+  at.setHours(0, 0, 0, 0);
+  at.setMinutes(minute);
+  return at;
+}
+
 export function occurrencesFromIcs(ics: string, rangeStart: Date, rangeEnd: Date): CalendarOccurrence[] {
   const events = parseIcs(ics);
   const occurrences: CalendarOccurrence[] = [];

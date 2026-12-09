@@ -1,6 +1,6 @@
 import { overrideShowsDot, viewerBackgroundScope } from "../background.ts";
 import { applyPersonOrder, normalizeOrder } from "../order.ts";
-import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk } from "../schedule.ts";
+import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk, upcomingChange } from "../schedule.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
 import type { Background, DayEvent, Household, Interruptibility, Person, Preset } from "../types.ts";
 
@@ -456,14 +456,18 @@ function identityBar(): string {
 
 function personBar(person: Person): string {
   const now = new Date();
+  const hour12 = effectiveHour12();
   const display = displayedStatus(person, now);
+  const next = upcomingChange(person, now);
   const open = expandedId === person.id;
   const background = shownBackground(person);
   const painted = { ...person, background };
   const ink = barInk(painted);
   const message = display.message.trim();
-  const setAt = person.statusSetAt ? formatStatusWhen(person.statusSetAt, effectiveHour12()) : "";
+  const since = person.statusSetAt ? formatSince(person.statusSetAt, hour12) : "";
   const dot = overrideShowsDot(person.background, viewerBackgrounds[person.id], session.personId === person.id);
+  const nextInk = nextInkOf(painted);
+  const showingSplit = statusEditId !== person.id && !open;
   return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
     ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
     <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
@@ -476,13 +480,19 @@ function personBar(person: Person): string {
             : canSetStatus(person)
               ? othersStatusPanel(person, now)
               : readOnlyPanel(person, now)
-        : `<button class="face" type="button" data-action="toggle" aria-label="${esc(person.name)}: ${esc(message || "No status")}. Show the day">
+          : `<button class="now" type="button" data-action="toggle" aria-label="${esc(person.name)} now: ${esc(message || "No status")}${since ? `, ${since}` : ""}. Show the day">
+            <span class="kicker">Now</span>
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
             <p class="message${message ? "" : " empty"}">${esc(message || "Add a status")}</p>
-            ${setAt ? `<p class="set-at">${esc(setAt)}</p>` : ""}
+            ${since ? `<p class="when">${esc(since)}</p>` : ""}
+          </button>
+          <button class="next" type="button" data-action="toggle" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? next.message : "Nothing scheduled")}${next ? `, ${formatAt(next.at, hour12)}` : ""}">
+            <span class="kicker">Next</span>
+            <p class="message${next ? "" : " empty"}">${esc(next ? next.message : "Nothing scheduled")}</p>
+            ${next ? `<p class="when">${esc(formatAt(next.at, hour12))}</p>` : ""}
           </button>`
     }
-    <button class="status-rail" type="button" data-action="cycle" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
+    <button class="status-rail" type="button" data-action="cycle" data-next-ink="${showingSplit ? nextInk : ink}" style="${showingSplit ? nextStyle(painted) : ""}" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
       <span class="glyph">${icon(display.interruptibility)}</span>
       <span class="word">${esc(INTERRUPT[display.interruptibility].short)}</span>
     </button>
@@ -1492,6 +1502,59 @@ function formatStatusWhen(iso: string, hour12: boolean): string {
   const sameYear = date.getFullYear() === new Date().getFullYear();
   const day = date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
   return `Set ${day}, ${time}`;
+}
+
+function formatSince(iso: string, hour12: boolean): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = formatStamp(iso, hour12);
+  if (localYmd(date) === localYmd(new Date())) return `since ${time}`;
+  return `since ${formatStatusWhen(iso, hour12).replace(/^Set /, "")}`;
+}
+
+function formatAt(date: Date, hour12: boolean): string {
+  const time = formatMinutes(date.getHours() * 60 + date.getMinutes(), hour12);
+  if (localYmd(date) === localYmd(new Date())) return `at ${time}`;
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  const day = date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
+  return `at ${day}, ${time}`;
+}
+
+function lighten(hex: string, white: number): string {
+  const color = safeColor(hex).slice(1);
+  const mix = (channel: number) => Math.round(parseInt(color.slice(channel, channel + 2), 16) * (1 - white) + 255 * white);
+  return `#${[mix(0), mix(2), mix(4)].map((value) => value.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function nextInkOf(person: Person): "light" | "dark" {
+  if (person.background.image) return "dark";
+  const gradient = person.background.gradient;
+  if (gradient && /^#[0-9a-f]{6}$/i.test(gradient.from) && /^#[0-9a-f]{6}$/i.test(gradient.to)) {
+    const from = lighten(gradient.from, 0.38);
+    const to = lighten(gradient.to, 0.38);
+    if (prefersDarkInk(from) && prefersDarkInk(to)) return "dark";
+    return "light";
+  }
+  return prefersDarkInk(lighten(person.background.color, 0.38)) ? "dark" : "light";
+}
+
+function nextStyle(person: Person): string {
+  const ink = nextInkOf(person) === "dark" ? "#1a1714" : "#fff";
+  const image =
+    person.background.image && /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(person.background.image)
+      ? person.background.image
+      : null;
+  if (image) {
+    return `color:${ink};background-color:${lighten(person.background.color, 0.38)};background-image:linear-gradient(rgba(255,255,255,.55),rgba(255,255,255,.55)),url("${image}");background-size:cover;background-position:center`;
+  }
+  const gradient = person.background.gradient;
+  if (gradient && /^#[0-9a-f]{6}$/i.test(gradient.from) && /^#[0-9a-f]{6}$/i.test(gradient.to)) {
+    const from = lighten(gradient.from, 0.38);
+    const to = lighten(gradient.to, 0.38);
+    return `color:${ink};background-color:${from};background-image:linear-gradient(160deg, ${from}, ${to})`;
+  }
+  const color = lighten(person.background.color, 0.38);
+  return `color:${ink};background-color:${color};background-image:none`;
 }
 
 function minutesToHm(min: number): string {

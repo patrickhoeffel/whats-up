@@ -4,6 +4,7 @@ import {
   buildAgenda,
   displayedStatus,
   prefersDarkInk,
+  upcomingChange,
   isAllowedCalendarRedirect,
   isAllowedCalendarUrl,
   occurrencesFromIcs,
@@ -88,6 +89,108 @@ describe("day agenda", () => {
     assert.equal(displayedStatus(base, now).message, "At my desk");
     assert.equal(displayedStatus({ ...base, followCalendar: true }, now).message, "Budget");
     assert.equal(displayedStatus({ ...base, followCalendar: true }, now).interruptibility, "busy");
+  });
+
+  it("picks the soonest real next change and ignores example blocks", () => {
+    const base = {
+      message: "On a call",
+      interruptibility: "busy" as const,
+      followCalendar: false,
+      events: [example("a", "Standup", "19:00", "19:30")],
+      statusExpiresAt: new Date(2026, 11, 8, 19, 0).toISOString(),
+      defaultMessage: "Open",
+      defaultInterruptibility: "available" as const,
+    };
+    const fallback = upcomingChange(base, now);
+    assert.equal(fallback?.message, "Open");
+    assert.equal(fallback?.interruptibility, "available");
+    assert.equal(fallback?.at.toISOString(), new Date(2026, 11, 8, 19, 0).toISOString());
+
+    const manual = upcomingChange(
+      {
+        ...base,
+        statusExpiresAt: null,
+        events: [
+          example("a", "Standup", "19:00", "19:30"),
+          {
+            id: "m1",
+            title: "Dinner",
+            allDay: false,
+            interruptibility: "available",
+            source: "manual",
+            date: "2026-12-08",
+            endDate: null,
+            startTime: "18:30",
+            endTime: "19:30",
+            start: null,
+            end: null,
+          },
+        ],
+      },
+      now,
+    );
+    assert.equal(manual?.message, "Dinner");
+    assert.equal(manual?.at.getHours(), 18);
+    assert.equal(manual?.at.getMinutes(), 30);
+
+    const googleLater = upcomingChange(
+      {
+        ...base,
+        statusExpiresAt: null,
+        followCalendar: true,
+        message: "At my desk",
+        interruptibility: "available",
+        events: [
+          {
+            id: "g1",
+            title: "Budget",
+            allDay: false,
+            interruptibility: null,
+            source: "google",
+            date: null,
+            endDate: null,
+            startTime: null,
+            endTime: null,
+            start: new Date(2026, 11, 8, 19, 15).toISOString(),
+            end: new Date(2026, 11, 8, 20, 0).toISOString(),
+          },
+        ],
+      },
+      now,
+    );
+    assert.equal(googleLater?.message, "Budget");
+    assert.equal(
+      upcomingChange({ ...base, statusExpiresAt: null, followCalendar: false, events: googleLater ? base.events : [] }, now),
+      null,
+    );
+    const ignored = upcomingChange(
+      {
+        message: "At my desk",
+        interruptibility: "available" as const,
+        followCalendar: false,
+        events: [
+          {
+            id: "g1",
+            title: "Budget",
+            allDay: false,
+            interruptibility: null,
+            source: "google" as const,
+            date: null,
+            endDate: null,
+            startTime: null,
+            endTime: null,
+            start: new Date(2026, 11, 8, 19, 15).toISOString(),
+            end: new Date(2026, 11, 8, 20, 0).toISOString(),
+          },
+        ],
+        statusExpiresAt: null,
+        defaultMessage: "Open",
+        defaultInterruptibility: "available" as const,
+      },
+      now,
+    );
+    assert.equal(ignored, null);
+    assert.equal(upcomingChange({ ...base, statusExpiresAt: null, events: [] }, now), null);
   });
 });
 
