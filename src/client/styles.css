@@ -502,12 +502,20 @@ select:focus-visible {
 .status-pair {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 8px;
+}
+.status-col {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 6;
+  min-width: 0;
   align-items: start;
 }
-.status-col { min-width: 0; }
-.status-col .chips { gap: 4px; }
+.status-col .chips { gap: 4px; margin-top: 0; }
 .status-col .chip { padding: 6px 8px; font-size: 13px; }
+.status-col .new-preset { flex: 1 0 100%; }
+.status-col .picks { margin-top: 0; }
 
 @media (max-width: 520px) {
   .status-col .picks { grid-template-columns: 1fr; }

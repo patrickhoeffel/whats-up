@@ -593,12 +593,12 @@ function panelHtml(person: Person, now: Date): string {
         <div class="chips">
           ${presetChoices(person, "apply-preset", { message: person.message, interruptibility: person.interruptibility })}
           <button class="chip plus" type="button" data-action="start-add-preset" aria-label="New preset">+</button>
-        </div>
-        <div class="new-preset" hidden>
-          <label class="field">Preset name
-            <input data-field="new-preset-label" type="text" maxlength="24" placeholder="Name" enterkeyhint="done">
-          </label>
-          <p class="hint">It is added when you leave this field.</p>
+          <div class="new-preset" hidden>
+            <label class="field">Preset name
+              <input data-field="new-preset-label" type="text" maxlength="24" placeholder="Name" enterkeyhint="done">
+            </label>
+            <p class="hint">It is added when you leave this field.</p>
+          </div>
         </div>
         <label class="field">Status
           <input data-field="message" type="text" maxlength="140" value="${esc(person.message)}" placeholder="What are you doing?">
@@ -613,12 +613,12 @@ function panelHtml(person: Person, now: Date): string {
         <label class="field">Status
           <input data-field="next-message" type="text" maxlength="140" value="${esc(person.nextMessage ?? "")}" placeholder="What comes next?">
         </label>
-        <label class="field">Starts at
-          <input data-field="next-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
-        </label>
         <div class="picks">
           ${interruptPicksInner("choose-next-interrupt", person.nextInterruptibility ?? "available")}
         </div>
+        <label class="field">Starts at
+          <input data-field="next-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
+        </label>
         ${person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear</button>` : ""}
       </section>
     </div>
