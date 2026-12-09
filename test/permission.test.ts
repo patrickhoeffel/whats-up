@@ -13,7 +13,7 @@ describe("who may set a status", () => {
     delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
   });
 
-  it("lets the person lock their status and still change it themselves", async () => {
+  it("lets only the person change their own status and day", async () => {
     delete process.env.GOOGLE_OAUTH_CLIENT_ID;
     delete process.env.GOOGLE_OAUTH_CLIENT_SECRET;
     process.env.SESSION_SECRET = "test-secret";
@@ -38,49 +38,31 @@ describe("who may set a status", () => {
     try {
       const patrick = await cookieFor("patrick");
       const sue = await cookieFor("sue");
-      const locked = await fetch(`${base}/api/people/sue`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json", cookie: sue },
-        body: JSON.stringify({ allowOthersToSetStatus: false }),
-      });
-      assert.equal(locked.status, 200);
-      const blocked = await fetch(`${base}/api/people/sue`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json", cookie: patrick },
-        body: JSON.stringify({ message: "Come knock" }),
-      });
-      assert.equal(blocked.status, 403);
-      const renamed = await fetch(`${base}/api/people/sue`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json", cookie: patrick },
-        body: JSON.stringify({ name: "Susan" }),
-      });
-      assert.equal(renamed.status, 403);
-      const blockedNext = await fetch(`${base}/api/people/sue`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json", cookie: patrick },
-        body: JSON.stringify({ showNext: false }),
-      });
-      assert.equal(blockedNext.status, 403);
-      const blockedPlan = await fetch(`${base}/api/people/sue`, {
-        method: "PATCH",
-        headers: { "content-type": "application/json", cookie: patrick },
-        body: JSON.stringify({ nextMessage: "Asleep", nextInterruptibility: "dnd", nextAt: "2026-12-09T03:00:00.000Z" }),
-      });
-      assert.equal(blockedPlan.status, 403);
+      for (const patch of [
+        { message: "Come knock" },
+        { interruptibility: "available" },
+        { name: "Susan" },
+        { showNext: false },
+        { nextMessage: "Asleep", nextInterruptibility: "dnd", nextAt: "2026-12-09T03:00:00.000Z" },
+        { routines: { weekday: [], weekend: [] } },
+      ]) {
+        const blocked = await fetch(`${base}/api/people/sue`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", cookie: patrick },
+          body: JSON.stringify(patch),
+        });
+        assert.equal(blocked.status, 403, JSON.stringify(patch));
+      }
       const own = await fetch(`${base}/api/people/sue`, {
         method: "PATCH",
         headers: { "content-type": "application/json", cookie: sue },
         body: JSON.stringify({ message: "Deep work — door closed", interruptibility: "dnd" }),
       });
       assert.equal(own.status, 200);
-      const body = (await own.json()) as {
-        people: Array<{ id: string; message: string; allowOthersToSetStatus: boolean; showNext: boolean }>;
-      };
+      const body = (await own.json()) as { people: Array<Record<string, unknown>> };
       const sueNow = body.people.find((person) => person.id === "sue");
       assert.equal(sueNow?.message, "Deep work — door closed");
-      assert.equal(sueNow?.allowOthersToSetStatus, false);
-      assert.equal(sueNow?.showNext, true);
+      assert.equal("allowOthersToSetStatus" in (sueNow ?? {}), false);
       const hideNext = await fetch(`${base}/api/people/sue`, {
         method: "PATCH",
         headers: { "content-type": "application/json", cookie: sue },

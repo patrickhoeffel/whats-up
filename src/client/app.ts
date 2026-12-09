@@ -452,9 +452,9 @@ function isSelf(person: Person): boolean {
   return session.personId === person.id;
 }
 
+/** Only you set your own status. A browser that has not chosen who it is can still set anyone's. */
 function canSetStatus(person: Person): boolean {
-  if (!session.personId) return true;
-  return isSelf(person) || person.allowOthersToSetStatus;
+  return !session.personId || isSelf(person);
 }
 
 function shouldDeferRender(): boolean {
@@ -603,7 +603,10 @@ function personBar(person: Person): string {
   const painted = { ...person, background };
   const ink = barInk(painted);
   const message = display.message.trim();
-  const since = display.since ? formatSince(display.since.toISOString(), hour12) : "";
+  // Each face shows when it started and, when the day says so, when it ends.
+  const after = next ? upcomingChange(person, next.at) : null;
+  const since = display.since && next ? timeRange(display.since, next.at, hour12) : display.since ? formatSince(display.since.toISOString(), hour12) : "";
+  const nextWhen = next ? (after ? timeRange(next.at, after.at, hour12) : formatAt(next.at, hour12)) : "";
   const dot = overrideShowsDot(person.background, viewerBackgrounds[person.id], session.personId === person.id);
   const nextInk = nextInkOf(painted);
   const showNext = person.showNext !== false;
@@ -615,19 +618,24 @@ function personBar(person: Person): string {
             ${since ? `<p class="when">${esc(since)}</p>` : ""}
           </button>`;
   const nextFace = showNext
-    ? `<button class="next" type="button" data-action="toggle" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? `${next.message}, ${INTERRUPT[next.interruptibility].label}, ${formatAt(next.at, hour12)}` : "Nothing scheduled")}">
+    ? `<button class="next" type="button" data-action="toggle" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? `${next.message}, ${INTERRUPT[next.interruptibility].label}, ${nextWhen}` : "Nothing scheduled")}">
             <span class="next-copy">
               <span class="kicker">Next</span>
               <p class="message${next ? "" : " empty"}">${esc(next ? next.message : "Nothing scheduled")}</p>
-              ${next ? `<p class="when">${esc(formatAt(next.at, hour12))}</p>` : ""}
+              ${next ? `<p class="when">${esc(nextWhen)}</p>` : ""}
             </span>
             ${next ? `<span class="next-mark" data-state="${next.interruptibility}" aria-hidden="true"><span class="glyph quiet">${icon(next.interruptibility)}</span></span>` : ""}
           </button>`
     : "";
-  const availability = `<button class="status-rail" type="button" data-action="cycle" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
-      <span class="glyph">${icon(display.interruptibility)}</span>
-      <span class="word">${esc(INTERRUPT[display.interruptibility].short)}</span>
-    </button>`;
+  const railInner = `<span class="glyph">${icon(display.interruptibility)}</span>
+      <span class="word">${esc(INTERRUPT[display.interruptibility].short)}</span>`;
+  const availability = canSetStatus(person)
+    ? `<button class="status-rail" type="button" data-action="cycle" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
+      ${railInner}
+    </button>`
+    : `<div class="status-rail" role="img" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}">
+      ${railInner}
+    </div>`;
   const middle =
     popupOpen
       ? `${presetHoldPanel(person)}${availability}`
@@ -677,7 +685,6 @@ function panelHtml(person: Person, now: Date): string {
     </div>
     ${statusEditorHint()}
     <label class="check"><input data-field="show-next" type="checkbox" ${person.showNext !== false ? "checked" : ""}> <span>Show Next on my bar</span></label>
-    <label class="check"><input data-field="allow-others" type="checkbox" ${person.allowOthersToSetStatus ? "checked" : ""}> <span>Others can set my status</span></label>
     <h3 class="section-label">Name on the bar</h3>
     <label class="field">Shown on the side
       <input data-field="name" type="text" maxlength="40" autocomplete="name" value="${esc(person.name)}">
@@ -1194,19 +1201,27 @@ function othersStatusPanel(person: Person, now: Date): string {
     <div class="status-fields" data-side="now">
       ${statusFields(person, "now", "apply-preset", false)}
     </div>
-    <p class="hint">${esc(person.name)} allows other people to set this status. It lasts until their timer runs out or their next block starts.</p>
+    <p class="hint">This browser hasn't chosen who it is, so it can set anyone's status. Tap a name at the top to choose.</p>
     ${othersDayHtml(person, now)}
     ${overrideBackgroundHtml(person)}
   </div>`;
 }
 
+/** Someone else's bar: what they are doing and their day. Only they can change it. */
 function readOnlyPanel(person: Person, now: Date): string {
   const display = displayedStatus(person, now);
-  return `<div class="panel" role="dialog" aria-modal="true" aria-label="${esc(display.message || "Status")}">
-    <div class="dialog-bar"><p class="day-title">${esc(display.message || "No status")}</p>${closeButton("collapse")}</div>
-    <p class="meta">${esc(INTERRUPT[display.interruptibility].label)}</p>
+  const ends = upcomingChange(person, now);
+  const since = display.since && ends ? timeRange(display.since, ends.at, effectiveHour12()) : display.since ? formatSince(display.since.toISOString(), effectiveHour12()) : "";
+  const accent = safeColor(person.background.color);
+  return `<div class="panel" role="dialog" aria-modal="true" aria-label="${esc(person.name)}" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
+    <div class="dialog-bar">
+      <p class="day-title">${esc(person.name)}</p>
+      ${closeButton("collapse")}
+    </div>
+    <h3 class="section-label">Now</h3>
+    <p class="what">${esc(display.message || "No status")}</p>
+    <p class="meta">${esc(INTERRUPT[display.interruptibility].label)}${since ? ` · ${esc(since)}` : ""}</p>
     ${othersDayHtml(person, now)}
-    <p class="hint">${esc(person.name)} doesn't allow other people to set their status.</p>
     ${overrideBackgroundHtml(person)}
   </div>`;
 }
@@ -1902,10 +1917,6 @@ function onChange(event: Event): void {
     savePatch(personId, { defaultDurationMinutes }, { defaultDurationMinutes });
     return;
   }
-  if (target.dataset.field === "allow-others") {
-    savePatch(personId, { allowOthersToSetStatus: target.checked }, { allowOthersToSetStatus: target.checked });
-    return;
-  }
   if (target.dataset.field === "show-next") {
     savePatch(personId, { showNext: target.checked }, { showNext: target.checked });
     return;
@@ -2252,6 +2263,16 @@ function formatSince(iso: string, hour12: boolean): string {
   const time = formatStamp(iso, hour12);
   if (localYmd(date) === localYmd(new Date())) return `since ${time}`;
   return `since ${formatStatusWhen(iso, hour12).replace(/^Set /, "")}`;
+}
+
+/** "3:00 PM – 5:00 PM", with the date on either end that is not today. */
+function timeRange(start: Date, end: Date, hour12: boolean): string {
+  const clock = (date: Date) => {
+    const time = formatMinutes(date.getHours() * 60 + date.getMinutes(), hour12);
+    if (localYmd(date) === localYmd(new Date())) return time;
+    return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${time}`;
+  };
+  return `${clock(start)} – ${clock(end)}`;
 }
 
 function formatAt(date: Date, hour12: boolean): string {

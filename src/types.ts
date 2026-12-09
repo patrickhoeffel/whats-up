@@ -63,8 +63,6 @@ export type Person = {
   message: string;
   interruptibility: Interruptibility;
   calendarPriority: CalendarPriority;
-  /** When false, only this person can change their message and interruptibility. */
-  allowOthersToSetStatus: boolean;
   /** When false, this person's bar shows only the current status. Everyone sees this choice. */
   showNext: boolean;
   background: Background;

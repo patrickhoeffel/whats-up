@@ -262,7 +262,6 @@ export function toPublic(data: StoredHousehold): Household {
       message: person.message,
       interruptibility: person.interruptibility,
       calendarPriority: person.calendarPriority,
-      allowOthersToSetStatus: person.allowOthersToSetStatus,
       showNext: person.showNext,
       background: {
         color: person.background.color,
@@ -311,7 +310,6 @@ function patrick(): StoredPerson {
     message: "At my desk",
     interruptibility: "available",
     calendarPriority: "calendar",
-    allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
     ...nextDefaults(),
@@ -340,7 +338,6 @@ function sue(): StoredPerson {
     message: "In the office",
     interruptibility: "busy",
     calendarPriority: "calendar",
-    allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
     ...nextDefaults(),
@@ -375,7 +372,6 @@ function placeholder(
     message,
     interruptibility,
     calendarPriority: "calendar",
-    allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
     ...nextDefaults(),
@@ -514,8 +510,6 @@ function validatePerson(value: unknown): StoredPerson {
   const message = typeof person.message === "string" ? cleanText(person.message, 140) : "";
   const interruptibility = interruptField(person.interruptibility);
   if (!interruptibility) throw new StoreError("Interruptibility is invalid");
-  const allowOthersToSetStatus = person.allowOthersToSetStatus === undefined ? true : person.allowOthersToSetStatus;
-  if (typeof allowOthersToSetStatus !== "boolean") throw new StoreError("allowOthersToSetStatus is invalid");
   const showNext = person.showNext === undefined ? true : person.showNext;
   if (typeof showNext !== "boolean") throw new StoreError("showNext is invalid");
   const background = backgroundField(person.background);
@@ -570,7 +564,6 @@ function validatePerson(value: unknown): StoredPerson {
     message,
     interruptibility,
     calendarPriority,
-    allowOthersToSetStatus,
     showNext,
     background,
     presets,
