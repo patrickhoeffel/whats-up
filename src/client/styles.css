@@ -529,7 +529,9 @@ select:focus-visible {
 }
 .status-col .chips { gap: 4px; margin-top: 0; }
 .status-col .chip { padding: 6px 8px; font-size: 13px; }
-.status-col .new-preset { flex: 1 0 100%; }
+.preset-adder { display: contents; }
+.status-col .new-preset,
+.chips .new-preset { flex: 1 0 100%; }
 .status-col .picks { margin-top: 0; }
 
 @media (max-width: 520px) {

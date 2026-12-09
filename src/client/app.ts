@@ -3,7 +3,7 @@ import { applyPersonOrder, normalizeOrder } from "../order.ts";
 import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk, upcomingChange } from "../schedule.ts";
 import { normalizeStatusText } from "../status.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
-import type { Background, DayEvent, Household, Interruptibility, Person, Preset } from "../types.ts";
+import type { Background, DayEvent, Household, Interruptibility, Person } from "../types.ts";
 
 const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
@@ -609,13 +609,7 @@ function panelHtml(person: Person, now: Date): string {
         <h3 class="section-label">Now</h3>
         <div class="chips">
           ${presetChoices(person, "apply-preset", { message: person.message, interruptibility: person.interruptibility })}
-          <button class="chip plus" type="button" data-action="start-add-preset" aria-label="New preset">+</button>
-          <div class="new-preset" hidden>
-            <label class="field">Status
-              <input data-field="new-preset-label" type="text" maxlength="140" placeholder="Status" enterkeyhint="done">
-            </label>
-            <p class="hint">It is added when you leave this field.</p>
-          </div>
+          ${presetAdder()}
         </div>
         <label class="field">Status
           <input data-field="message" type="text" maxlength="140" value="${esc(person.message)}" placeholder="What are you doing?">
@@ -629,7 +623,10 @@ function panelHtml(person: Person, now: Date): string {
       </section>
       <section class="status-col" data-side="next">
         <h3 class="section-label">Next</h3>
-        <div class="chips">${presetChoices(person, "apply-next-preset", person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null)}</div>
+        <div class="chips">
+          ${presetChoices(person, "apply-next-preset", person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null)}
+          ${presetAdder()}
+        </div>
         <label class="field">Status
           <input data-field="next-message" type="text" maxlength="140" value="${esc(person.nextMessage ?? "")}" placeholder="What comes next?">
         </label>
@@ -703,7 +700,7 @@ function presetHoldPanel(person: Person): string {
     </label>`
         : ""
     }
-    <div class="chips">${presetChoices(person, "use-status-choice", nextMode ? (person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null) : { message: person.message, interruptibility: person.interruptibility })}</div>
+    <div class="chips">${presetChoices(person, "use-status-choice", nextMode ? (person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null) : { message: person.message, interruptibility: person.interruptibility })}${presetAdder()}</div>
     <label class="field">${nextMode ? "Next status" : "Now status"}
       <input data-field="edit-text" type="text" maxlength="140" value="${esc(message)}" placeholder="${nextMode ? "What comes next?" : "What are you doing?"}">
     </label>
@@ -728,6 +725,10 @@ function selectedPresetId(
   const message = current?.message.replace(/\s+/g, " ").trim() ?? "";
   if (!current || !message) return null;
   return presets.find((preset) => sameStatusText(preset.text, message) && preset.interruptibility === current.interruptibility)?.id ?? null;
+}
+
+function presetAdder(): string {
+  return `<span class="preset-adder"><button class="chip plus" type="button" data-action="start-add-preset" aria-label="New preset">+</button><div class="new-preset" hidden><label class="field">Status<input data-field="new-preset-label" type="text" maxlength="140" placeholder="Status" enterkeyhint="done"></label><p class="hint">It is added when you leave this field.</p></div></span>`;
 }
 
 function presetChoices(
@@ -981,14 +982,16 @@ function addPresetFromInput(input: HTMLInputElement, renderAfter = true): void {
   if (input.dataset.adding === "1") return;
   const label = input.value.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!label) return;
-  input.dataset.adding = "1";
   if (person.presets.length >= 8) {
     showBanner("Remove a preset first — eight is the limit.");
     return;
   }
-  const root = input.closest(".panel, .status-edit") ?? input.parentElement;
-  const nowRoot = root?.querySelector<HTMLElement>('.status-col[data-side="now"]') ?? root;
-  const interruptibility = (nowRoot ? selectedInterrupt(nowRoot, "choose-now-interrupt") : null) ?? person.interruptibility;
+  input.dataset.adding = "1";
+  const column = input.closest<HTMLElement>(".status-col");
+  const interruptibility =
+    (column?.dataset.side === "next" ? selectedInterrupt(column, "choose-next-interrupt") : null) ??
+    (column?.dataset.side === "now" ? selectedInterrupt(column, "choose-now-interrupt") : null) ??
+    person.interruptibility;
   const presets = [...person.presets, { id: uid(), text: label, interruptibility }];
   input.value = "";
   savePatch(person.id, { presets }, { presets }, renderAfter);
@@ -1178,7 +1181,7 @@ function backgroundControls(
 function presetsHtml(person: Person): string {
   if (editingPresets) {
     return `<div class="row-head"><h3>Presets</h3><button class="text-btn" type="button" data-action="done-presets">Done</button></div>
-      <button class="btn ghost" type="button" data-action="save-preset">Add this status</button>
+      <div class="chips">${presetAdder()}</div>
       ${person.presets
         .map(
           (preset) => `<div class="preset-card">
@@ -1202,7 +1205,7 @@ function presetsHtml(person: Person): string {
           return `<button class="chip${active ? " active" : ""}" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.text)}</button>`;
         })
         .join("")}
-      <button class="chip" type="button" data-action="save-preset">Add this status</button>
+      ${presetAdder()}
     </div>`;
 }
 
@@ -1342,7 +1345,7 @@ function onClick(event: MouseEvent): void {
   if (suppressClick) {
     suppressClick = false;
     const action = target?.dataset.action;
-    if (action !== "apply-preset" && action !== "close-status-edit" && action !== "use-status-choice" && action !== "save-status-edit") {
+    if (action !== "apply-preset" && action !== "close-status-edit" && action !== "use-status-choice" && action !== "save-status-edit" && action !== "start-add-preset") {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -1455,7 +1458,7 @@ function onClick(event: MouseEvent): void {
     return;
   }
   if (action === "start-add-preset") {
-    const box = target.closest(".panel, .status-edit")?.querySelector<HTMLElement>(".new-preset");
+    const box = target.closest(".preset-adder")?.querySelector<HTMLElement>(".new-preset");
     if (box) box.hidden = false;
     box?.querySelector("input")?.focus();
     return;
@@ -1534,21 +1537,6 @@ function onClick(event: MouseEvent): void {
     flushDebounce();
     editingPresets = false;
     render();
-    return;
-  }
-  if (action === "save-preset") {
-    if (person.presets.length >= 8) {
-      showBanner("Remove a preset first — eight is the limit.");
-      return;
-    }
-    const created: Preset = {
-      id: uid(),
-      text: (person.message || "Status").slice(0, 140),
-      interruptibility: person.interruptibility,
-    };
-    const presets = [...person.presets, created];
-    editingPresets = true;
-    savePatch(person.id, { presets }, { presets });
     return;
   }
   if (action === "remove-preset") {
