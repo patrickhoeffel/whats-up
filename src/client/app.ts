@@ -1159,7 +1159,7 @@ function backgroundControls(
       </label>
     </div>
     <div class="row" style="margin-top:8px">
-      <label class="btn ghost file">Use a photo<input data-field="${photoField}" type="file" accept="image/*" hidden></label>
+      <label class="btn ghost file">Use a photo<input data-field="${photoField}" type="file" accept="image/*"></label>
       ${options.google ? `<button class="btn ghost" type="button" data-action="${pickAction}">Google Photos</button>` : ""}
       ${options.picking ? `<button class="linkish" type="button" data-action="cancel-photo">Cancel pick</button>` : ""}
       ${background.image ? `<button class="linkish" type="button" data-action="${removeAction}">Remove photo</button>` : ""}
@@ -1761,9 +1761,12 @@ function onChange(event: Event): void {
     savePatch(personId, { followCalendar: target.checked }, { followCalendar: target.checked });
     return;
   }
-  if ((target.dataset.field === "photo" || target.dataset.field === "override-photo") && target.files?.[0]) {
-    const file = target.files[0];
+  if (target.dataset.field === "photo" || target.dataset.field === "override-photo") {
+    const file = target.files?.[0];
+    target.value = "";
+    if (!file) return;
     const override = target.dataset.field === "override-photo";
+    showBanner("Saving photo…");
     void compressImage(file)
       .then((image) => {
         const person = state?.people.find((item) => item.id === personId);
@@ -1771,6 +1774,7 @@ function onChange(event: Event): void {
         const background = { color, image, gradient: null };
         if (override) setOverride(personId, background);
         else savePatch(personId, { background }, { background });
+        showBanner("Photo saved.");
       })
       .catch((error: unknown) => {
         showBanner(error instanceof Error ? error.message : "Could not use that photo.");
@@ -2091,12 +2095,16 @@ function nextInkOf(person: Person): "light" | "dark" {
   return prefersDarkInk(lighten(person.background.color, 0.38)) ? "dark" : "light";
 }
 
+function paintableImage(image: string | null): string | null {
+  if (!image) return null;
+  if (/^\/api\/people\/[a-z0-9-]+\/background\.jpg(?:\?v=\d+)?$/.test(image)) return image;
+  if (/^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(image)) return image;
+  return null;
+}
+
 function nextStyle(person: Person): string {
   const ink = nextInkOf(person) === "dark" ? "#1a1714" : "#fff";
-  const image =
-    person.background.image && /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(person.background.image)
-      ? person.background.image
-      : null;
+  const image = paintableImage(person.background.image);
   if (image) {
     return `color:${ink};background-color:${lighten(person.background.color, 0.38)};background-image:linear-gradient(rgba(255,255,255,.55),rgba(255,255,255,.55)),url('${image}');background-size:cover;background-position:center`;
   }
@@ -2125,10 +2133,7 @@ function barInk(person: Person): "light" | "dark" {
 
 function barStyle(person: Person): string {
   const color = safeColor(person.background.color);
-  const image =
-    person.background.image && /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(person.background.image)
-      ? person.background.image
-      : null;
+  const image = paintableImage(person.background.image);
   if (image) return `background-color:${color};background-image:linear-gradient(rgba(0,0,0,.28),rgba(0,0,0,.28)),url('${image}')`;
   return `background-color:${color}`;
 }
@@ -2143,23 +2148,52 @@ function icon(kind: Interruptibility): string {
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.25" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.2 12.2 10.8 14.8 15.8 9.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
+async function loadPhoto(file: File): Promise<ImageBitmap> {
+  const options = { imageOrientation: "from-image" as const, resizeWidth: 720, resizeQuality: "medium" as const };
+  try {
+    return await createImageBitmap(file, options);
+  } catch {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("This phone could not read that photo. Try a JPEG from your gallery."));
+        el.src = url;
+      });
+      return await createImageBitmap(img, options);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+
 async function compressImage(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, 1000 / Math.max(bitmap.width, bitmap.height));
+  if (file.size > 40_000_000) throw new Error("That photo is too big. Choose one under 40 MB.");
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await loadPhoto(file);
+  } catch (error) {
+    throw new Error(error instanceof Error ? error.message : "This phone could not read that photo. Try a JPEG from your gallery.");
+  }
+  const scale = Math.min(1, 720 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
   const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Could not read that photo.");
+  if (!ctx) {
+    bitmap.close();
+    throw new Error("Could not read that photo.");
+  }
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   let quality = 0.72;
   let url = canvas.toDataURL("image/jpeg", quality);
-  while (url.length > 450_000 && quality > 0.45) {
+  while (url.length > 160_000 && quality > 0.4) {
     quality -= 0.08;
     url = canvas.toDataURL("image/jpeg", quality);
   }
-  if (url.length > 500_000) throw new Error("That photo is too big to save. Try a smaller one.");
+  if (url.length > 220_000) throw new Error("That photo is too big to save. Try a smaller one.");
   return url;
 }
 
@@ -2167,24 +2201,33 @@ window.addEventListener("pagehide", () => {
   persistDialogEdits(true);
   persistPendingCreates();
   flushDebounce();
-  if (!pickerTimer || !pickerPersonId) return;
-  const id = pickerPersonId;
-  stopPhotoPick();
-  void fetch(`/api/people/${id}/photos/picker`, { method: "DELETE", keepalive: true });
 });
 
 async function startPhotoPick(personId: string): Promise<void> {
   const overrideFor = pickerOverrideFor;
-  const started = await api<{ pickerUri: string; pollIntervalMs?: number }>(`/api/people/${personId}/photos/picker`, { method: "POST" });
-  window.open(started.pickerUri, "_blank", "noopener");
+  const popup = window.open("about:blank", "_blank");
+  if (!popup) {
+    showBanner("Allow pop-ups to choose a photo from Google Photos.");
+    return;
+  }
+  let started: { pickerUri: string; pollIntervalMs?: number };
+  try {
+    started = await api<{ pickerUri: string; pollIntervalMs?: number }>(`/api/people/${personId}/photos/picker`, { method: "POST" });
+  } catch (error) {
+    popup.close();
+    showBanner(error instanceof Error ? error.message : "Google Photos could not open.");
+    return;
+  }
+  popup.location.href = started.pickerUri;
   stopPhotoPick();
   pickerPersonId = personId;
   pickerOverrideFor = overrideFor;
+  showBanner("Choose a photo in the Google Photos tab. This page will update when you are done.");
   const startedAt = Date.now();
   const tick = async () => {
     if (Date.now() - startedAt > 5 * 60 * 1000) {
       stopPhotoPick(personId);
-      showBanner("Photo picking timed out.");
+      showBanner("Photo picking timed out. Try again.");
       return;
     }
     const query = pickerOverrideFor ? "?apply=return" : "";
@@ -2194,6 +2237,7 @@ async function startPhotoPick(personId: string): Promise<void> {
     if (result.cancelled) {
       pickerOverrideFor = null;
       stopPhotoPick();
+      showBanner("Photo picking was cancelled.");
       return;
     }
     if (result.done) {
@@ -2205,11 +2249,14 @@ async function startPhotoPick(personId: string): Promise<void> {
         const color = state?.people.find((person) => person.id === targetId)?.background.color ?? "#3ea2b1";
         setOverride(targetId, { color, image: result.image, gradient: null });
       } else render();
-      if (result.empty) showBanner("No photo was chosen.");
+      showBanner(result.empty ? "No photo was chosen." : "Photo saved.");
     }
   };
   pickerTimer = window.setInterval(() => {
-    void tick().catch(() => stopPhotoPick(personId));
+    void tick().catch((error: unknown) => {
+      stopPhotoPick(personId);
+      showBanner(error instanceof Error ? error.message : "Could not finish choosing that photo.");
+    });
   }, started.pollIntervalMs ?? 2500);
   render();
 }

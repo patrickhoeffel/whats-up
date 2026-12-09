@@ -26,6 +26,11 @@ await esbuild.build({
 await copyFile("src/client/index.html", "dist/public/index.html");
 await copyFile("src/client/styles.css", "dist/public/styles.css");
 await copyFile("src/client/clock.svg", "dist/public/clock.svg");
+await copyFile("src/client/manifest.webmanifest", "dist/public/manifest.webmanifest");
+await mkdir("dist/public/icons", { recursive: true });
+for (const name of ["icon-192.png", "icon-512.png", "icon-maskable-192.png", "icon-maskable-512.png"]) {
+  await copyFile(`src/client/icons/${name}`, `dist/public/icons/${name}`);
+}
 await writeFile("dist/package.json", JSON.stringify({ private: true, type: "module" }) + "\n");
 
 console.log("Built dist/server.js and dist/public. Run: node dist/server.js");

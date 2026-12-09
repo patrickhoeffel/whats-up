@@ -33,6 +33,9 @@ export type Store = {
   /** Null when this account has never saved an override. An empty map means they cleared them. */
   getViewerBackgrounds(accountKey: string): Promise<Record<string, Background> | null>;
   setViewerBackground(accountKey: string, personId: string, background: Background | null): Promise<Record<string, Background>>;
+  /** JPEG bytes for a person's shared bar photo. Null when they have not set one. */
+  getPersonImage(personId: string): Promise<Buffer | null>;
+  setPersonImage(personId: string, jpeg: Buffer | null): Promise<void>;
 };
 
 /**
@@ -166,6 +169,19 @@ export function createStore(file: string): Store {
         return saved ? structuredClone(saved) : null;
       });
     },
+    async getPersonImage(personId) {
+      return enqueue(() => readImageFile(imageFile(file, personId)));
+    },
+    setPersonImage(personId, jpeg) {
+      const run = chain.then(() => {
+        writeImageFile(imageFile(file, personId), jpeg);
+      });
+      chain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
     setViewerBackground(accountKey, personId, background) {
       const run = chain.then(() => {
         const data = structuredClone(current());
@@ -204,6 +220,39 @@ function nextViewerBackgrounds(
   return next;
 }
 
+export function publicBackgroundImage(person: { id: string; background: { image: string | null } }, revision: number): string | null {
+  if (person.background.image === "stored") return `/api/people/${person.id}/background.jpg?v=${revision}`;
+  return person.background.image;
+}
+
+function imageFile(dataFile: string, personId: string): string {
+  if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) throw new StoreError("Unknown person");
+  return path.join(path.dirname(dataFile), `${path.basename(dataFile)}.images`, `${personId}.jpg`);
+}
+
+function readImageFile(target: string): Buffer | null {
+  if (!fs.existsSync(target)) return null;
+  return fs.readFileSync(target);
+}
+
+function writeImageFile(target: string, jpeg: Buffer | null): void {
+  if (!jpeg) {
+    if (fs.existsSync(target)) fs.unlinkSync(target);
+    return;
+  }
+  if (jpeg.length > 400_000 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) throw new StoreError("That photo is too big to save. Try a smaller one.");
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, jpeg);
+}
+
+export function jpegBytesFromDataUrl(value: string): Buffer | null {
+  const match = /^data:image\/jpeg;base64,([a-z0-9+/]+={0,2})$/i.exec(value);
+  if (!match?.[1]) return null;
+  const bytes = Buffer.from(match[1], "base64");
+  if (bytes.length < 3 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) return null;
+  return bytes;
+}
+
 export function toPublic(data: StoredHousehold): Household {
   return {
     revision: data.revision,
@@ -215,11 +264,11 @@ export function toPublic(data: StoredHousehold): Household {
       followCalendar: person.followCalendar,
       allowOthersToSetStatus: person.allowOthersToSetStatus,
       showNext: person.showNext,
-      background: {
-        color: person.background.color,
-        image: person.background.image,
-        gradient: person.background.gradient,
-      },
+        background: {
+          color: person.background.color,
+          image: publicBackgroundImage(person, data.revision),
+          gradient: person.background.gradient,
+        },
       presets: person.presets.map((preset) => ({ ...preset })),
       events: person.events.map((event) => ({ ...event })),
       examplesCleared: person.examplesCleared,
@@ -598,7 +647,8 @@ export function backgroundField(value: unknown): Person["background"] | null {
   const background = value as { color?: unknown; image?: unknown; gradient?: unknown };
   if (typeof background.color !== "string" || !COLOR_RE.test(background.color)) return null;
   let image: string | null = null;
-  if (background.image != null) {
+  if (background.image === "stored") image = "stored";
+  else if (background.image != null) {
     if (typeof background.image !== "string" || background.image.length > 500_000 || !IMAGE_RE.test(background.image)) return null;
     image = background.image;
   }

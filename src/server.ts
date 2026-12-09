@@ -22,6 +22,7 @@ import {
   cleanText,
   createStore,
   eventField,
+  jpegBytesFromDataUrl,
   openStore,
   presetField,
   StoreError,
@@ -55,7 +56,8 @@ export function createHouseholdServer(options: { publicDir: string; dataFile?: s
       }
       if (error instanceof StoreError) {
         console.error(error.message);
-        sendJson(res, 500, { error: "Household data file needs attention. Check the server log." });
+        const safe = /photo|too big|too large/i.test(error.message) ? error.message : "Household data file needs attention. Check the server log.";
+        sendJson(res, 500, { error: safe });
         return;
       }
       console.error(error);
@@ -98,6 +100,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   if (personMatch && method === "PATCH") {
     const body = await readJson(req);
     await assertPatchAllowed(store, req, personMatch[1] ?? "", body);
+    await storeSharedPhoto(store, personMatch[1] ?? "", body);
     const household = await store.update((data) => {
       const person = mustPerson(data, personMatch[1] ?? "");
       applyPatch(person, body);
@@ -140,6 +143,21 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   if (refreshMatch && method === "POST") {
     assertEditor(req, refreshMatch[1] ?? "");
     sendJson(res, 200, await refreshPerson(store, refreshMatch[1] ?? ""));
+    return;
+  }
+
+  const backgroundMatch = /^\/api\/people\/([a-z0-9-]+)\/background\.jpg$/.exec(url.pathname);
+  if (backgroundMatch && method === "GET") {
+    assertReader(req);
+    const bytes = await store.getPersonImage(backgroundMatch[1] ?? "");
+    if (!bytes) throw new HttpError(404, "No photo");
+    res.writeHead(200, {
+      "content-type": "image/jpeg",
+      "cache-control": "private, max-age=86400",
+      "content-length": bytes.length,
+      ...baseHeaders(),
+    });
+    res.end(bytes);
     return;
   }
 
@@ -372,7 +390,7 @@ async function handlePhotoPicker(store: Store, id: string, method: string, retur
   const person = (await store.readStored()).people.find((item) => item.id === id);
   if (!person) throw new HttpError(404, "No such person");
   if (!person.googleScopes.includes("photospicker.mediaitems.readonly")) {
-    throw new HttpError(400, "This Google account has not allowed photo picking.");
+    throw new HttpError(400, "Photo access was not granted. Sign out, sign in again, and allow photos.");
   }
   if (method === "DELETE") {
     const token = person.photosPickerSessionId ? await googleAccessToken(store, id) : "";
@@ -402,19 +420,44 @@ async function handlePhotoPicker(store: Store, id: string, method: string, retur
     });
     return { done: true, empty: true, household };
   }
-  const image = await downloadPickedJpeg(token, picked.baseUrl);
+  let image: string;
+  try {
+    image = await downloadPickedJpeg(token, picked.baseUrl);
+  } catch (error) {
+    throw new HttpError(400, error instanceof Error ? error.message : "Google Photos did not download.");
+  }
   if (returnImage) {
     const household = await store.update((data) => {
       mustPerson(data, id).photosPickerSessionId = null;
     });
     return { done: true, image, household };
   }
+  const bytes = jpegBytesFromDataUrl(image);
+  if (!bytes) throw new HttpError(400, "That photo could not be saved. Pick another.");
+  await store.setPersonImage(id, bytes);
   const household = await store.update((data) => {
     const current = mustPerson(data, id);
-    current.background = { color: current.background.color, image, gradient: null };
+    current.background = { color: current.background.color, image: "stored", gradient: null };
     current.photosPickerSessionId = null;
   });
   return { done: true, household };
+}
+
+async function storeSharedPhoto(store: Store, personId: string, body: unknown): Promise<void> {
+  if (!body || typeof body !== "object" || !("background" in body)) return;
+  const background = (body as { background?: unknown }).background;
+  if (!background || typeof background !== "object") return;
+  const image = (background as { image?: unknown }).image;
+  if (image == null) {
+    await store.setPersonImage(personId, null);
+    return;
+  }
+  if (typeof image !== "string" || image === "stored") return;
+  const bytes = jpegBytesFromDataUrl(image);
+  if (!bytes) throw new HttpError(400, "That photo could not be saved. Use a JPEG.");
+  if (bytes.length > 350_000) throw new HttpError(413, "That photo is too big to save. Try a smaller one.");
+  await store.setPersonImage(personId, bytes);
+  (background as { image: string }).image = "stored";
 }
 
 async function refreshPerson(store: Store, id: string) {
@@ -599,6 +642,8 @@ function serveStatic(res: http.ServerResponse, publicDir: string, pathname: stri
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".webmanifest": "application/manifest+json",
   };
   const type = types[ext];
   if (!type) throw new HttpError(404, "Not found");

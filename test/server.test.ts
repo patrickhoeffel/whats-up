@@ -65,6 +65,28 @@ describe("household api", () => {
     });
   });
 
+  it("stores a shared photo outside the person record and serves it to signed-in readers", async () => {
+    await withServer(async (base) => {
+      const jpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCxRRRXtnwp/9k=";
+      const saved = await fetch(`${base}/api/people/sue`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ background: { color: "#d17d83", image: `data:image/jpeg;base64,${jpeg}`, gradient: null } }),
+      });
+      assert.equal(saved.status, 200);
+      const household = (await saved.json()) as { people: Array<{ id: string; background: { image: string | null } }> };
+      const image = household.people.find((person) => person.id === "sue")?.background.image ?? "";
+      assert.match(image, /^\/api\/people\/sue\/background\.jpg\?v=\d+$/);
+      assert.equal(image.includes("base64"), false);
+      const photo = await fetch(`${base}${image}`);
+      assert.equal(photo.status, 200);
+      assert.match(photo.headers.get("content-type") || "", /image\/jpeg/);
+      const bytes = Buffer.from(await photo.arrayBuffer());
+      assert.equal(bytes[0], 0xff);
+      assert.equal(bytes[1], 0xd8);
+    });
+  });
+
   it("refuses a non-jpeg background", async () => {
     await withServer(async (base) => {
       const response = await fetch(`${base}/api/people/patrick`, {

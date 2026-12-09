@@ -133,6 +133,26 @@ export function createFirestoreStore(): Store {
       if (!snap.exists) return null;
       return validateViewerBackgrounds({ [accountKey]: snap.get("backgrounds") })[accountKey] ?? {};
     },
+    async getPersonImage(personId) {
+      if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) throw new StoreError("Unknown person");
+      const snap = await database().doc(backgroundImagePath(personId)).get();
+      if (!snap.exists) return null;
+      const raw = snap.get("jpeg");
+      if (typeof raw !== "string" || !raw) return null;
+      const bytes = Buffer.from(raw, "base64");
+      if (bytes.length < 3 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null;
+      return bytes;
+    },
+    async setPersonImage(personId, jpeg) {
+      if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) throw new StoreError("Unknown person");
+      const ref = database().doc(backgroundImagePath(personId));
+      if (!jpeg) {
+        await ref.delete().catch(() => undefined);
+        return;
+      }
+      if (jpeg.length > 400_000 || jpeg[0] !== 0xff || jpeg[1] !== 0xd8) throw new StoreError("That photo is too big to save. Try a smaller one.");
+      await ref.set({ jpeg: jpeg.toString("base64") });
+    },
     async setViewerBackground(accountKey, personId, background) {
       if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) throw new StoreError("Unknown person");
       const parsed = background === null ? null : backgroundField(background);
@@ -160,6 +180,10 @@ export function createFirestoreStore(): Store {
 
 function viewerBackgroundPath(accountKey: string): string {
   return `viewerBackgrounds/${accountKey}`;
+}
+
+function backgroundImagePath(personId: string): string {
+  return `backgrounds/${personId}`;
 }
 
 function personDocument(person: StoredPerson): StoredPerson {
