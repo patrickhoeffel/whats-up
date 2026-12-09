@@ -54,12 +54,14 @@ export type StatusPerson = SchedulePerson &
     | "interruptibility"
     | "statusSetAt"
     | "statusExpiresAt"
+    | "statusEndChosen"
     | "defaultMessage"
     | "defaultInterruptibility"
     | "defaultDurationMinutes"
     | "nextMessage"
     | "nextInterruptibility"
     | "nextAt"
+    | "nextEndsAt"
   >;
 
 type RRule = {
@@ -245,7 +247,7 @@ export function scheduledAt(spans: Span[], priority: CalendarPriority, at: numbe
   return priority === "calendar" ? (calendar ?? own) : (own ?? calendar);
 }
 
-type HandSet = { message: string; interruptibility: Interruptibility; setMs: number; expiresMs: number | null };
+type HandSet = { message: string; interruptibility: Interruptibility; setMs: number; expiresMs: number | null; endChosen: boolean };
 
 /** The hand-set status as of this instant. A planned Next that has come due counts, as the server will apply it on its next read. */
 function handSetAt(person: StatusPerson, at: number): HandSet {
@@ -253,11 +255,16 @@ function handSetAt(person: StatusPerson, at: number): HandSet {
   const nextAt = nextMessage && person.nextAt ? Date.parse(person.nextAt) : Number.NaN;
   if (Number.isFinite(nextAt) && nextAt <= at) {
     const minutes = person.defaultDurationMinutes;
+    const typedEnd = person.nextEndsAt ? Date.parse(person.nextEndsAt) : Number.NaN;
+    if (Number.isFinite(typedEnd) && typedEnd > nextAt) {
+      return { message: nextMessage, interruptibility: person.nextInterruptibility ?? "busy", setMs: nextAt, expiresMs: typedEnd, endChosen: true };
+    }
     return {
       message: nextMessage,
       interruptibility: person.nextInterruptibility ?? "busy",
       setMs: nextAt,
       expiresMs: minutes ? nextAt + minutes * 60_000 : null,
+      endChosen: false,
     };
   }
   const expires = person.statusExpiresAt ? Date.parse(person.statusExpiresAt) : Number.NaN;
@@ -266,6 +273,7 @@ function handSetAt(person: StatusPerson, at: number): HandSet {
     interruptibility: person.interruptibility,
     setMs: person.statusSetAt ? Date.parse(person.statusSetAt) : Number.NaN,
     expiresMs: Number.isFinite(expires) ? expires : null,
+    endChosen: Boolean(person.statusEndChosen) && Number.isFinite(expires),
   };
 }
 
@@ -274,7 +282,8 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
   const atDefault = hand.message === person.defaultMessage.trim() && hand.interruptibility === person.defaultInterruptibility;
   // With no timer running, the default is "nothing set by hand", so it never covers a block.
   let held = hand.message !== "" && (hand.expiresMs !== null ? at < hand.expiresMs : !atDefault);
-  if (held) {
+  // A typed end holds over blocks and calendar events until then. Otherwise the next one to start ends it.
+  if (held && !hand.endChosen) {
     held = !spans.some(
       (span) => span.startMs > hand.setMs && span.startMs <= at && scheduledAt(spans, person.calendarPriority, span.startMs) === span,
     );
@@ -315,6 +324,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
 /**
  * What the bar shows at `now`.
  * A status set by hand shows until its timer runs out or the next block starts, whichever is first.
+ * When the person typed its end time, it shows until then, over any blocks.
  * Otherwise the day plays: the person's blocks and calendar events, then their default in the gaps.
  */
 export function displayedStatus(person: StatusPerson, now: Date): DisplayedStatus {
@@ -345,6 +355,7 @@ export function upcomingChange(person: StatusPerson, now: Date): UpcomingChange 
     const nextAt = Date.parse(person.nextAt);
     add(nextAt);
     if (person.defaultDurationMinutes) add(nextAt + person.defaultDurationMinutes * 60_000);
+    if (person.nextEndsAt) add(Date.parse(person.nextEndsAt));
   }
   for (const at of [...times].sort((a, b) => a - b)) {
     const then = statusFrom(person, spans, at);

@@ -240,6 +240,19 @@ function applyPatch(person: StoredPerson, body: unknown): void {
   // Setting a status by hand restarts its timer, even when the words match what was stored.
   // The bar may have been showing a block, and this choice now covers it.
   if ("message" in patch || "interruptibility" in patch || chosenStart) noteStatusChange(person, chosenStart ?? new Date());
+  // A typed end holds the status over blocks until then. Null goes back to the timer and the next block.
+  if ("statusEndsAt" in patch) {
+    if (!("message" in patch || "interruptibility" in patch || chosenStart)) noteStatusChange(person, person.statusSetAt ? new Date(person.statusSetAt) : new Date());
+    if (patch.statusEndsAt !== null) {
+      const ends = typeof patch.statusEndsAt === "string" ? Date.parse(patch.statusEndsAt) : Number.NaN;
+      const starts = person.statusSetAt ? Date.parse(person.statusSetAt) : Date.now();
+      if (!Number.isFinite(ends)) throw new HttpError(400, "Ends at is invalid");
+      const snapped = snapQuarter(new Date(ends));
+      if (snapped.getTime() <= starts) throw new HttpError(400, "Ends at must be after Starts at.");
+      person.statusExpiresAt = snapped.toISOString();
+      person.statusEndChosen = true;
+    }
+  }
   if ("calendarPriority" in patch) {
     if (patch.calendarPriority !== "calendar" && patch.calendarPriority !== "blocks") throw new HttpError(400, "calendarPriority is invalid");
     person.calendarPriority = patch.calendarPriority;
@@ -258,6 +271,7 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       person.nextMessage = null;
       person.nextInterruptibility = null;
       person.nextAt = null;
+      person.nextEndsAt = null;
     } else {
       if (typeof patch.nextMessage !== "string") throw new HttpError(400, "Next status is invalid");
       const nextMessage = cleanText(patch.nextMessage, 140);
@@ -270,6 +284,14 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       person.nextMessage = nextMessage;
       person.nextInterruptibility = nextInterruptibility;
       person.nextAt = snapQuarter(new Date(at)).toISOString();
+      person.nextEndsAt = null;
+      if (patch.nextEndsAt != null) {
+        const ends = typeof patch.nextEndsAt === "string" ? Date.parse(patch.nextEndsAt) : Number.NaN;
+        if (!Number.isFinite(ends)) throw new HttpError(400, "Next's end is invalid");
+        const snapped = snapQuarter(new Date(ends));
+        if (snapped.getTime() <= Date.parse(person.nextAt)) throw new HttpError(400, "Next must end after it starts.");
+        person.nextEndsAt = snapped.toISOString();
+      }
     }
   }
   if ("background" in patch) {

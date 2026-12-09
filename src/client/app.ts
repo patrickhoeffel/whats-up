@@ -1,7 +1,7 @@
 import { overrideShowsDot, viewerBackgroundScope } from "../background.ts";
 import { applyPersonOrder, normalizeOrder } from "../order.ts";
 import { dayPlan, displayedStatus, formatMinutes, localYmd, parseHm, prefersDarkInk, routineFor, routinePlan, upcomingChange } from "../schedule.ts";
-import type { DayRow } from "../schedule.ts";
+import type { DayRow, DisplayedStatus } from "../schedule.ts";
 import { normalizeStatusText } from "../status.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
 import type { Background, DayEvent, Household, Interruptibility, Person } from "../types.ts";
@@ -130,6 +130,28 @@ app.addEventListener(
 document.addEventListener("keydown", onKeyDown);
 // The day plays on its own: redraw when a block starts or ends, or a timer runs out.
 window.setInterval(playDay, 20_000);
+let clockOpen = false;
+window.setInterval(() => {
+  const clock = document.querySelector<HTMLElement>(".clock");
+  const text = clockText();
+  if (clock && clock.textContent !== text) clock.textContent = text;
+  const tip = document.querySelector<HTMLElement>(".clock-tip");
+  const details = clockDetails();
+  if (tip && tip.textContent !== details) tip.textContent = details;
+}, 1000);
+// 12- or 24-hour time changed in another tab on this device: redraw so the board matches the clock.
+window.addEventListener("storage", (event) => {
+  if (event.key === DEVICE_KEY && !shouldDeferRender()) render();
+});
+// A tap on the clock opens its details. A tap anywhere else closes them.
+document.addEventListener("click", (event) => {
+  const onClock = event.target instanceof Element && event.target.closest(".clock-wrap") !== null;
+  if (!onClock && !clockOpen) return;
+  clockOpen = onClock ? !clockOpen : false;
+  const wrap = document.querySelector<HTMLElement>(".clock-wrap");
+  wrap?.classList.toggle("open", clockOpen);
+  wrap?.querySelector(".clock")?.setAttribute("aria-expanded", clockOpen ? "true" : "false");
+});
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) playDay();
 });
@@ -539,7 +561,7 @@ function view(): string {
 
 function signInScreen(): string {
   return `<main class="stage">
-    <div class="who">${appMark()}<span>Household</span>${versionMark()}</div>
+    <div class="who">${appMark()}<span>Household</span>${versionMark()}${clockHtml()}</div>
     <div class="board single">
     <h1 class="solo">Sign in with Google</h1>
     <p class="hint">Use the Google account for your place on this board. An account that is not part of the household cannot open it.</p>
@@ -550,7 +572,7 @@ function signInScreen(): string {
 
 function closedScreen(): string {
   return `<main class="stage">
-    <div class="who">${appMark()}<span>Household</span>${versionMark()}</div>
+    <div class="who">${appMark()}<span>Household</span>${versionMark()}${clockHtml()}</div>
     <div class="board single">
     <h1 class="solo">Sign-in is not set up</h1>
     <p class="hint">This server is not configured for Google sign-in, so the board stays hidden.</p>
@@ -561,6 +583,37 @@ function versionMark(): string {
   return `<span class="version">${esc(session.version || "1.0.0")}</span>`;
 }
 
+function clockText(): string {
+  const now = new Date();
+  return formatMinutes(now.getHours() * 60 + now.getMinutes(), effectiveHour12());
+}
+
+/** "Wednesday, December 9, 2026 at 4:12 PM MST" */
+function clockDetails(): string {
+  const now = new Date();
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: effectiveHour12(),
+    timeZoneName: "short",
+  }).format(now);
+}
+
+/**
+ * The current time, large, at the right of the banner. Hover or tap shows the full date, time, and time zone.
+ * A one-second tick keeps both right without redrawing the board.
+ */
+function clockHtml(): string {
+  return `<span class="clock-wrap${clockOpen ? " open" : ""}">
+      <button class="clock" type="button" aria-expanded="${clockOpen ? "true" : "false"}" aria-describedby="clock-tip">${esc(clockText())}</button>
+      <span class="clock-tip" id="clock-tip" role="tooltip">${esc(clockDetails())}</span>
+    </span>`;
+}
+
 function appMark(): string {
   return `<img class="app-mark" src="/clock.svg" alt="" width="28" height="28">`;
 }
@@ -569,13 +622,18 @@ function identityBar(): string {
   if (!session.oauthConfigured) {
     return `<div class="who">
       ${appMark()}
-      <span>Google sign-in is not set up. This browser is ${esc(session.people.find((person) => person.id === session.personId)?.name || "everyone")}.</span>
+      <label class="who-pick">Google sign-in is not set up. This browser is
+        <select data-field="dev-person" aria-label="Who this browser is">
+          ${session.personId ? "" : `<option value="" selected disabled>everyone</option>`}
+          ${session.people.map((person) => `<option value="${esc(person.id)}"${person.id === session.personId ? " selected" : ""}>${esc(person.name)}</option>`).join("")}
+        </select>
+      </label>
       ${versionMark()}
       <span class="who-actions">
-        ${session.people.map((person) => `<button type="button" data-action="dev-sign-in" data-person-choice="${esc(person.id)}">${esc(person.name)}</button>`).join("")}
         <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
         <button type="button" data-action="refresh-board">Refresh</button>
       </span>
+      ${clockHtml()}
     </div>`;
   }
   const name = session.people.find((person) => person.id === session.personId)?.name ?? "Signed in";
@@ -588,6 +646,7 @@ function identityBar(): string {
       <button type="button" data-action="refresh-board">Refresh</button>
       <button type="button" data-action="sign-out">Sign out</button>
     </span>
+    ${clockHtml()}
   </div>`;
 }
 
@@ -742,6 +801,7 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
   const interrupt = next ? (person.nextInterruptibility ?? "available") : shown.interruptibility;
   const current = next ? (person.nextMessage ? { message: person.nextMessage, interruptibility: interrupt } : null) : { message, interruptibility: interrupt };
   const timeValue = next ? (quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt)) : nowStartValue(shown.since?.toISOString() ?? null);
+  const endValue = next ? nextEndValue(person) : nowEndValue(person, shown);
   return `<div class="chips">
       ${presetChoices(person, presetAction, current)}
       ${own ? presetAdder() : ""}
@@ -754,9 +814,14 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
     </div>
     ${
       own
-        ? `<label class="field">Starts at
-      <input data-field="${next ? "next-time" : "now-time"}" type="time" step="900" ${next ? "" : `data-saved="${esc(timeValue)}"`} value="${esc(timeValue)}">
-    </label>`
+        ? `<div class="times">
+      <label class="field">Starts at
+        <input data-field="${next ? "next-time" : "now-time"}" type="time" step="900" ${next ? "" : `data-saved="${esc(timeValue)}"`} value="${esc(timeValue)}">
+      </label>
+      <label class="field">Ends at
+        <input data-field="${next ? "next-end" : "now-end"}" type="time" step="900" data-saved="${esc(endValue)}" value="${esc(endValue)}">
+      </label>
+    </div>`
         : ""
     }
     ${next && person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear</button>` : ""}`;
@@ -843,6 +908,31 @@ function nextTimeValue(iso: string | null): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+/** Now ends at its typed end, or when the bar will next change. Blank when nothing changes. */
+function nowEndValue(person: Person, shown: DisplayedStatus): string {
+  if (shown.source === "status" && person.statusEndChosen && person.statusExpiresAt) return quarterClock(nextTimeValue(person.statusExpiresAt)) ?? "";
+  const change = upcomingChange(person, new Date());
+  return change ? (quarterClock(nextTimeValue(change.at.toISOString())) ?? "") : "";
+}
+
+/** Next ends at its typed end, or at the change after it starts. */
+function nextEndValue(person: Person): string {
+  if (!person.nextMessage || !person.nextAt) return "";
+  if (person.nextEndsAt) return quarterClock(nextTimeValue(person.nextEndsAt)) ?? "";
+  const change = upcomingChange(person, new Date(person.nextAt));
+  return change ? (quarterClock(nextTimeValue(change.at.toISOString())) ?? "") : "";
+}
+
+/** A clock time after `startMs`: the same day, or the next day when the clock is at or before the start. */
+function endAfter(clock: string, startMs: number): string | null {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(clock);
+  if (!match || !Number.isFinite(startMs)) return null;
+  const at = new Date(startMs);
+  at.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  if (at.getTime() <= startMs) at.setDate(at.getDate() + 1);
+  return at.toISOString();
+}
+
 function quarterClock(value: string): string | null {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
   if (!match) return null;
@@ -912,6 +1002,7 @@ function handSet(person: Person, message: string, interruptibility: Interruptibi
     interruptibility,
     statusSetAt: new Date(at).toISOString(),
     statusExpiresAt: minutes ? new Date(at + minutes * 60_000).toISOString() : null,
+    statusEndChosen: false,
   };
 }
 
@@ -920,22 +1011,32 @@ function writeNow(
   messageField: HTMLInputElement | HTMLTextAreaElement,
   interruptibility: Interruptibility | null,
   timeField: HTMLInputElement | null = null,
+  endField: HTMLInputElement | null = null,
 ): void {
   const latest = latestPerson(person);
   const shown = displayedStatus(latest, new Date());
   const message = messageField.value.replace(/\s+/g, " ").trim().slice(0, 140);
   const interrupt = interruptibility ?? shown.interruptibility;
   if (timeField) snapTimeField(timeField);
+  if (endField) snapTimeField(endField);
   const snapped = timeField ? quarterClock(timeField.value) : null;
   const timeChanged = Boolean(timeField && snapped && snapped !== (timeField.dataset.saved ?? ""));
+  const endClock = endField ? (quarterClock(endField.value) ?? "") : "";
+  const endChanged = Boolean(endField && endClock !== (endField.dataset.saved ?? ""));
   // Only what the person changed is a status set by hand. The day may have moved on under an untouched editor.
   const touched = message !== (messageField.dataset.saved ?? "") || interrupt !== messageField.dataset.savedInterrupt;
-  if (!timeChanged && !touched) return;
-  if (!timeChanged && message === shown.message.trim() && interrupt === shown.interruptibility) return;
+  if (!timeChanged && !touched && !endChanged) return;
+  if (!timeChanged && !endChanged && message === shown.message.trim() && interrupt === shown.interruptibility) return;
   // Clearing the words hands the bar back to the day.
   if (!message && shown.source !== "status") return;
   const statusSetAt = timeChanged && snapped ? nowTimeToIso(snapped, shown.since?.toISOString() ?? null) : null;
+  // A typed end stays with the status while its words change. Blank goes back to the timer and the next block.
+  const keepEnd = shown.source === "status" && latest.statusEndChosen && latest.statusExpiresAt;
+  let statusEndsAt: string | null | undefined;
+  if (endChanged) statusEndsAt = endClock ? endAfter(endClock, Date.parse(statusSetAt ?? new Date().toISOString())) : null;
+  else if (keepEnd) statusEndsAt = latest.statusExpiresAt;
   if (timeField && snapped) timeField.dataset.saved = snapped;
+  if (endField) endField.dataset.saved = endClock;
   messageField.dataset.saved = message;
   messageField.dataset.savedInterrupt = interrupt;
   const presets = asleepPreset(latest, message.toLowerCase() === "asleep");
@@ -945,22 +1046,31 @@ function writeNow(
       message,
       interruptibility: interrupt,
       ...(statusSetAt ? { statusSetAt } : {}),
+      ...(statusEndsAt !== undefined ? { statusEndsAt } : {}),
       ...(presets ? { presets } : {}),
     },
     {
       ...handSet(latest, message, interrupt, statusSetAt),
+      ...(statusEndsAt ? { statusExpiresAt: statusEndsAt, statusEndChosen: true } : {}),
       ...(presets ? { presets } : {}),
     },
     false,
   );
 }
 
-function writeNext(person: Person, rawMessage: string, time: string, interruptibility: Interruptibility, closing: boolean): void {
+function writeNext(
+  person: Person,
+  rawMessage: string,
+  time: string,
+  interruptibility: Interruptibility,
+  closing: boolean,
+  endField: HTMLInputElement | null = null,
+): void {
   const latest = latestPerson(person);
   const trimmed = rawMessage.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     if (latest.nextMessage) {
-      savePatch(latest.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null }, false);
+      savePatch(latest.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null }, false);
     }
     return;
   }
@@ -969,13 +1079,19 @@ function writeNext(person: Person, rawMessage: string, time: string, interruptib
     if (closing) showBanner("Choose a time for Next.");
     return;
   }
+  if (endField) snapTimeField(endField);
+  const endClock = endField ? (quarterClock(endField.value) ?? "") : "";
+  const endChanged = Boolean(endField && endClock !== (endField.dataset.saved ?? ""));
   const sameTime = Boolean(latest.nextAt) && quarterClock(nextTimeValue(latest.nextAt)) === quarterClock(time);
-  if (trimmed === (latest.nextMessage ?? "") && interruptibility === latest.nextInterruptibility && sameTime) return;
+  if (trimmed === (latest.nextMessage ?? "") && interruptibility === latest.nextInterruptibility && sameTime && !endChanged) return;
+  // A typed end goes with Next. An untouched end keeps following the day.
+  const nextEndsAt = (endChanged || latest.nextEndsAt) && endClock ? endAfter(endClock, Date.parse(nextAt)) : null;
+  if (endField) endField.dataset.saved = endClock;
   const presets = asleepPreset(latestPerson(latest), trimmed.toLowerCase() === "asleep");
   savePatch(
     latest.id,
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt, ...(presets ? { presets } : {}) },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt, ...(presets ? { presets } : {}) },
     false,
   );
 }
@@ -984,14 +1100,16 @@ function persistStatusSides(person: Person, root: HTMLElement, closing: boolean)
   const nowRoot = root.querySelector<HTMLElement>('[data-side="now"]');
   const messageInput = nowRoot?.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field="message"]');
   const nowTime = nowRoot?.querySelector<HTMLInputElement>('[data-field="now-time"]');
-  if (nowRoot && messageInput) writeNow(person, messageInput, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime);
+  const nowEnd = nowRoot?.querySelector<HTMLInputElement>('[data-field="now-end"]') ?? null;
+  if (nowRoot && messageInput) writeNow(person, messageInput, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime, nowEnd);
   const nextRoot = root.querySelector<HTMLElement>('[data-side="next"]');
   const nextMessage = nextRoot?.querySelector<HTMLInputElement>('[data-field="next-message"]');
   if (nextRoot && nextMessage) {
     const nextTime = nextRoot.querySelector<HTMLInputElement>('[data-field="next-time"]');
     if (nextTime) snapTimeField(nextTime);
     const interrupt = selectedInterrupt(nextRoot, "choose-next-interrupt") ?? latestPerson(person).nextInterruptibility ?? person.interruptibility;
-    writeNext(person, nextMessage.value, nextTime?.value ?? "", interrupt, closing);
+    const nextEnd = nextRoot.querySelector<HTMLInputElement>('[data-field="next-end"]');
+    writeNext(person, nextMessage.value, nextTime?.value ?? "", interrupt, closing, nextEnd);
   }
 }
 
@@ -1201,7 +1319,7 @@ function othersStatusPanel(person: Person, now: Date): string {
     <div class="status-fields" data-side="now">
       ${statusFields(person, "now", "apply-preset", false)}
     </div>
-    <p class="hint">This browser hasn't chosen who it is, so it can set anyone's status. Tap a name at the top to choose.</p>
+    <p class="hint">This browser hasn't chosen who it is, so it can set anyone's status. Choose who it is at the top of the page.</p>
     ${othersDayHtml(person, now)}
     ${overrideBackgroundHtml(person)}
   </div>`;
@@ -1348,31 +1466,52 @@ function planHtml(person: Person, rows: DayRow[], hour12: boolean, list: DayList
   // A status set by hand covers the plan, so no row is "now" until it ends.
   const showNow = list !== "weekday" && list !== "weekend" && displayedStatus(person, now).source !== "status";
   const overlap = list !== null && rows.some((row) => row.kind === "block" && row.overlaps);
-  return `<ol class="agenda">
+  const editable = list !== null;
+  return `<div class="agenda${editable ? " editable" : ""}" role="table" aria-label="${list ? "Blocks" : "Today"}">
+      <div class="agenda-row agenda-head" role="row">
+        <span role="columnheader">Time</span><span role="columnheader">Block</span><span role="columnheader">Status</span>${editable ? `<span role="columnheader" aria-label="Edit"></span>` : ""}
+      </div>
       ${rows
         .map((row) => {
-          if (row.kind === "allday") return allDayRow(row.title);
-          if (row.kind === "open") return openRow(person, row.startMin, row.endMin, showNow && row.now, hour12);
+          if (row.kind === "allday") {
+            return agendaRow({ start: "All day", end: "", title: row.title, pills: `<span class="pill calendar">Calendar</span>`, interrupt: null, editable });
+          }
+          if (row.kind === "open") {
+            const now = showNow && row.now;
+            return agendaRow({
+              cls: `open${now ? " is-now" : ""}`,
+              start: formatMinutes(row.startMin, hour12),
+              end: formatMinutes(row.endMin, hour12),
+              title: person.defaultMessage.trim() || "Open",
+              pills: now ? `<span class="pill now">Now</span>` : "",
+              interrupt: person.defaultInterruptibility,
+              editable,
+            });
+          }
           return blockRow(person, row, hour12, list, showNow && row.now);
         })
         .join("")}
-    </ol>
+    </div>
     ${overlap ? `<p class="note">Where blocks overlap, the one that started later shows. The earlier one comes back if it is still running.</p>` : ""}`;
 }
 
-function allDayRow(title: string): string {
-  return `<li class="slot">
-    <div class="slot-top"><span class="when">All day</span><span class="pills"><span class="pill calendar">Calendar</span></span></div>
-    <p class="what">${esc(title)}</p>
-  </li>`;
-}
-
-function openRow(person: Person, startMin: number, endMin: number, now: boolean, hour12: boolean): string {
-  return `<li class="slot open">
-    <div class="slot-top"><span class="when">${esc(formatMinutes(startMin, hour12))} – ${esc(formatMinutes(endMin, hour12))}</span>${now ? `<span class="pill now">Now</span>` : ""}</div>
-    <p class="what">${esc(person.defaultMessage.trim() || "Open")}</p>
-    <p class="meta">${esc(INTERRUPT[person.defaultInterruptibility].label)}</p>
-  </li>`;
+/** One table row: time, block, availability, and an Edit button when the list can be edited. */
+function agendaRow(row: {
+  cls?: string;
+  start: string;
+  end: string;
+  title: string;
+  pills: string;
+  interrupt: Interruptibility | null;
+  editable: boolean;
+  action?: string;
+}): string {
+  return `<div class="agenda-row${row.cls ? ` ${row.cls}` : ""}" role="row">
+      <span class="when" role="cell"><span>${esc(row.start)}</span>${row.end ? `<span class="until">${esc(row.end)}</span>` : ""}</span>
+      <span class="what-cell" role="cell"><span class="what">${esc(row.title)}</span>${row.pills ? `<span class="pills">${row.pills}</span>` : ""}</span>
+      <span class="avail" role="cell">${row.interrupt ? `${icon(row.interrupt)}<span>${esc(INTERRUPT[row.interrupt].short)}</span>` : ""}</span>
+      ${row.editable ? `<span class="act" role="cell">${row.action ?? ""}</span>` : ""}
+    </div>`;
 }
 
 type BlockRow = Extract<DayRow, { kind: "block" }>;
@@ -1384,48 +1523,49 @@ function blockRow(person: Person, row: BlockRow, hour12: boolean, list: DayList 
   const home: DayList | null =
     span.kind === "calendar" ? null : span.kind === "today" ? "today" : dated ? routineFor(new Date(span.startMs)) : list;
   if (list && home === list && !row.carried && editingEventId === span.id) return editRow(person, span.id, home);
-  const start = formatMinutes(row.startClock, hour12);
-  const end = formatMinutes(row.endClock, hour12);
-  const when = row.carried ? `Yesterday ${start} – ${end}` : row.nextDay ? `${start} – ${end} next day` : `${start} – ${end}`;
   const pills = [
     now ? `<span class="pill now">Now</span>` : "",
+    row.carried ? `<span class="pill">From yesterday</span>` : "",
+    row.nextDay ? `<span class="pill">Ends next day</span>` : "",
     span.kind === "calendar" ? `<span class="pill calendar">Calendar</span>` : "",
     list === "today" && span.kind === "routine" ? `<span class="pill">${home === "weekend" ? "Weekends" : "Weekdays"}</span>` : "",
     list === "today" && span.kind === "today" ? `<span class="pill">Today only</span>` : "",
     list && row.overlaps ? `<span class="pill overlap">Overlaps</span>` : "",
   ].join("");
-  const actions = [
-    list === "today"
-      ? `<button class="btn ghost" type="button" data-action="use-event" data-message="${esc(span.title)}" data-interrupt="${span.interruptibility}">Use as status</button>`
-      : "",
+  const action =
     list && home && !row.carried
-      ? `<button class="btn ghost" type="button" data-action="edit-event" data-event="${esc(span.id)}" data-list="${home}">${home === list ? "Edit" : home === "weekend" ? "Edit weekends" : "Edit weekdays"}</button>`
-      : "",
-    list && home === list && !row.carried
-      ? `<button class="btn ghost" type="button" data-action="delete-event" data-event="${esc(span.id)}" data-list="${home}">Delete</button>`
-      : "",
-  ].join("");
-  return `<li class="slot">
-    <div class="slot-top">
-      <span class="when">${esc(when)}</span>
-      <span class="pills">${pills}</span>
-    </div>
-    <p class="what">${esc(span.title)}</p>
-    <p class="meta">${esc(INTERRUPT[span.interruptibility].label)}</p>
-    ${actions ? `<div class="actions">${actions}</div>` : ""}
-  </li>`;
+      ? `<button class="btn ghost" type="button" data-action="edit-event" data-event="${esc(span.id)}" data-list="${home}" aria-label="Edit ${esc(span.title)}">Edit</button>`
+      : "";
+  return agendaRow({
+    cls: now ? "is-now" : "",
+    start: formatMinutes(row.startClock, hour12),
+    end: formatMinutes(row.endClock, hour12),
+    title: span.title,
+    pills,
+    interrupt: span.interruptibility,
+    editable: list !== null,
+    action,
+  });
 }
 
+/** The row being edited: presets or your own words, times, availability, then Done, Use as status, and Delete. */
 function editRow(person: Person, id: string, list: DayList): string {
   const event = list === "today" ? person.events.find((item) => item.id === id && item.source === "manual") : undefined;
   const block = list !== "today" ? person.routines[list].find((item) => item.id === id) : undefined;
   const title = event?.title ?? block?.text ?? "";
   const start = event?.startTime ?? block?.startTime ?? "09:00";
   const end = event?.endTime ?? block?.endTime ?? "10:00";
-  return `<li class="slot"><form class="stack" data-edit-event="${esc(id)}" data-list="${list}">
-    ${blockFields(title, start, end, event?.interruptibility ?? block?.interruptibility ?? "busy")}
-    <button class="btn" type="submit">Done</button>
-  </form></li>`;
+  const interruptibility = event?.interruptibility ?? block?.interruptibility ?? "busy";
+  const chips = presetChoices(person, "fill-block", { message: title, interruptibility });
+  return `<div class="agenda-row editing" role="row"><form class="stack" role="cell" data-edit-event="${esc(id)}" data-list="${list}">
+    ${chips ? `<div class="chips">${chips}</div>` : ""}
+    ${blockFields(title, start, end, interruptibility)}
+    <div class="actions">
+      <button class="btn" type="submit">Done</button>
+      ${list === "today" ? `<button class="btn ghost" type="button" data-action="use-event" data-message="${esc(title)}" data-interrupt="${interruptibility}">Use as status</button>` : ""}
+      <button class="btn ghost" type="button" data-action="delete-event" data-event="${esc(id)}" data-list="${list}">Delete</button>
+    </div>
+  </form></div>`;
 }
 
 function blockFields(title: string, start: string, end: string, interruptibility: Interruptibility): string {
@@ -1539,11 +1679,6 @@ function onClick(event: MouseEvent): void {
     void api("/api/auth/logout", { method: "POST" }).then(() => boot());
     return;
   }
-  if (action === "dev-sign-in") {
-    const choice = target.dataset.personChoice;
-    void api("/api/auth/dev", { method: "POST", body: JSON.stringify({ personId: choice }) }).then(() => boot());
-    return;
-  }
   if (action === "pick-photo" && personId) {
     pickerOverrideFor = null;
     void startPhotoPick(personId);
@@ -1639,7 +1774,7 @@ function onClick(event: MouseEvent): void {
   }
   if (action === "clear-next") {
     statusEditId = null;
-    savePatch(person.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null });
+    savePatch(person.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null });
     showBanner("Saved");
     return;
   }
@@ -1758,10 +1893,14 @@ function onClick(event: MouseEvent): void {
     if (!choice || !title || !select) return;
     title.value = choice.message;
     select.value = choice.interruptibility;
+    form?.querySelectorAll(".chip").forEach((chip) => chip.classList.toggle("active", chip === target));
+    // A block being edited saves as it changes, the same as typing.
+    if (form instanceof HTMLFormElement && form.dataset.editEvent) commitEventForm(form, "live");
     return;
   }
   if (action === "delete-event") {
     const list = dayListOf(target.dataset.list);
+    if (editingEventId === target.dataset.event) editingEventId = null;
     if (list === "today") {
       const events = nonGoogle(person).filter((item) => item.id !== target.dataset.event);
       savePatch(person.id, { events }, { events: mergeGoogle(person, events) });
@@ -1807,6 +1946,8 @@ function onInput(event: Event): void {
     field === "next-message" ||
     field === "next-time" ||
     field === "now-time" ||
+    field === "next-end" ||
+    field === "now-end" ||
     field === "edit-text" ||
     field === "edit-time" ||
     target.closest("form[data-edit-event]")
@@ -1869,6 +2010,10 @@ function onInput(event: Event): void {
 
 function onChange(event: Event): void {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.dataset.field === "dev-person") {
+    void api("/api/auth/dev", { method: "POST", body: JSON.stringify({ personId: target.value }) }).then(() => boot());
+    return;
+  }
   if (target instanceof HTMLSelectElement && target.closest("form[data-edit-event]")) {
     persistDialogEdits(false);
     return;
@@ -1882,7 +2027,7 @@ function onChange(event: Event): void {
     snapTimeField(target);
     return;
   }
-  if (target.dataset.field === "next-time" || target.dataset.field === "now-time" || target.dataset.field === "edit-time") {
+  if (["next-time", "now-time", "next-end", "now-end", "edit-time"].includes(target.dataset.field ?? "")) {
     snapTimeField(target);
     persistDialogEdits(false);
     return;
