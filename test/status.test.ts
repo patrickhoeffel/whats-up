@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { createHouseholdServer } from "../src/server.ts";
 import { createStore } from "../src/store.ts";
-import { applyDueNext, revertExpiredStatuses } from "../src/status.ts";
+import { applyDueNext, revertExpiredStatuses, snapQuarter } from "../src/status.ts";
 import type { StoredPerson } from "../src/types.ts";
 
 describe("status time and default", () => {
@@ -122,6 +122,19 @@ describe("status time and default", () => {
       assert.equal(pat?.message, "In a meeting");
       assert.notEqual(pat?.statusSetAt, "2026-12-08T15:00:00.000Z");
       assert.ok(pat?.statusExpiresAt);
+
+      const chosen = "2026-12-08T11:00:00.000Z";
+      const timed = await fetch(`${base}/api/people/patrick`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ statusSetAt: "2026-12-08T11:07:00.000Z" }),
+      });
+      const timedBody = (await timed.json()) as { people: Array<{ id: string; message: string; statusSetAt: string | null }> };
+      const retimed = timedBody.people.find((person) => person.id === "patrick");
+      assert.equal(retimed?.message, "In a meeting");
+      assert.equal(retimed?.statusSetAt, chosen);
+      assert.equal(snapQuarter(new Date("2026-12-08T11:07:00.000Z")).toISOString(), chosen);
+      assert.equal(snapQuarter(new Date("2026-12-08T11:53:00.000Z")).toISOString(), "2026-12-08T12:00:00.000Z");
     } finally {
       await new Promise<void>((resolve, reject) => app.server.close((error) => (error ? reject(error) : resolve())));
       fs.rmSync(dir, { recursive: true, force: true });

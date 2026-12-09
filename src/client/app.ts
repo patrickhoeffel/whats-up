@@ -618,6 +618,9 @@ function panelHtml(person: Person, now: Date): string {
         <div class="picks">
           ${interruptPicksInner("choose-now-interrupt", person.interruptibility)}
         </div>
+        <label class="field">Starts at
+          <input data-field="now-time" type="time" step="900" data-saved="${esc(nowStartValue(person.statusSetAt))}" value="${esc(nowStartValue(person.statusSetAt))}">
+        </label>
       </section>
       <section class="status-col" data-side="next">
         <h3 class="section-label">Next</h3>
@@ -629,7 +632,7 @@ function panelHtml(person: Person, now: Date): string {
           ${interruptPicksInner("choose-next-interrupt", person.nextInterruptibility ?? "available")}
         </div>
         <label class="field">Starts at
-          <input data-field="next-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
+          <input data-field="next-time" type="time" step="900" value="${esc(quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt))}">
         </label>
         ${person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear</button>` : ""}
       </section>
@@ -691,7 +694,7 @@ function presetHoldPanel(person: Person): string {
     ${
       nextMode
         ? `<label class="field">Starts at
-      <input data-field="edit-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
+      <input data-field="edit-time" type="time" step="900" value="${esc(quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt))}">
     </label>`
         : ""
     }
@@ -747,12 +750,50 @@ function nextTimeValue(iso: string | null): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
-function timeInputToIso(value: string): string | null {
+function quarterClock(value: string): string | null {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  let minutes = Math.round(Number(match[2]) / 15) * 15;
+  if (minutes === 60) {
+    minutes = 0;
+    hours = (hours + 1) % 24;
+  }
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+}
+
+function nowStartValue(iso: string | null): string {
+  const date = iso ? new Date(iso) : new Date();
+  if (Number.isNaN(date.getTime())) return "09:00";
+  const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return quarterClock(clock) ?? "09:00";
+}
+
+function snapTimeField(input: HTMLInputElement): void {
+  const snapped = quarterClock(input.value);
+  if (snapped && snapped !== input.value) input.value = snapped;
+}
+
+function timeInputToIso(value: string): string | null {
+  const clock = quarterClock(value);
+  if (!clock) return null;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(clock);
   if (!match) return null;
   const at = new Date();
   at.setHours(Number(match[1]), Number(match[2]), 0, 0);
   if (at.getTime() <= Date.now()) at.setDate(at.getDate() + 1);
+  return at.toISOString();
+}
+
+function nowTimeToIso(value: string, existingIso: string | null): string | null {
+  const clock = quarterClock(value);
+  if (!clock) return null;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(clock);
+  if (!match) return null;
+  const at = existingIso ? new Date(existingIso) : new Date();
+  if (Number.isNaN(at.getTime())) return null;
+  at.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  if (!existingIso && at.getTime() > Date.now()) at.setDate(at.getDate() - 1);
   return at.toISOString();
 }
 
@@ -767,16 +808,33 @@ function latestPerson(person: Person): Person {
   return state?.people.find((item) => item.id === person.id) ?? person;
 }
 
-function writeNow(person: Person, raw: string, interruptibility: Interruptibility | null): void {
+function writeNow(person: Person, raw: string, interruptibility: Interruptibility | null, timeField: HTMLInputElement | null = null): void {
   const latest = latestPerson(person);
   const message = raw.replace(/\s+/g, " ").trim().slice(0, 140);
   const interrupt = interruptibility ?? latest.interruptibility;
-  if (message === latest.message && interrupt === latest.interruptibility) return;
+  if (timeField) snapTimeField(timeField);
+  const snapped = timeField ? quarterClock(timeField.value) : null;
+  const timeChanged = Boolean(timeField && snapped && snapped !== (timeField.dataset.saved ?? ""));
+  if (!timeChanged && message === latest.message && interrupt === latest.interruptibility) return;
+  const statusSetAt = timeChanged && snapped ? nowTimeToIso(snapped, latest.statusSetAt) : null;
+  if (timeField && snapped) timeField.dataset.saved = snapped;
   const presets = asleepPreset(latest, message.toLowerCase() === "asleep");
   savePatch(
     latest.id,
-    { message, interruptibility: interrupt, followCalendar: false, ...(presets ? { presets } : {}) },
-    { message, interruptibility: interrupt, followCalendar: false, ...(presets ? { presets } : {}) },
+    {
+      message,
+      interruptibility: interrupt,
+      followCalendar: false,
+      ...(statusSetAt ? { statusSetAt } : {}),
+      ...(presets ? { presets } : {}),
+    },
+    {
+      message,
+      interruptibility: interrupt,
+      followCalendar: false,
+      ...(statusSetAt ? { statusSetAt } : {}),
+      ...(presets ? { presets } : {}),
+    },
     false,
   );
 }
@@ -795,7 +853,7 @@ function writeNext(person: Person, rawMessage: string, time: string, interruptib
     if (closing) showBanner("Choose a time for Next.");
     return;
   }
-  const sameTime = Boolean(latest.nextAt) && nextTimeValue(latest.nextAt) === time;
+  const sameTime = Boolean(latest.nextAt) && quarterClock(nextTimeValue(latest.nextAt)) === quarterClock(time);
   if (trimmed === (latest.nextMessage ?? "") && interruptibility === latest.nextInterruptibility && sameTime) return;
   const presets = asleepPreset(latestPerson(latest), trimmed.toLowerCase() === "asleep");
   savePatch(
@@ -809,12 +867,15 @@ function writeNext(person: Person, rawMessage: string, time: string, interruptib
 function persistPanel(person: Person, root: HTMLElement, closing: boolean): void {
   const nowRoot = root.querySelector<HTMLElement>('.status-col[data-side="now"]') ?? root;
   const messageInput = nowRoot.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field="message"]');
-  if (messageInput) writeNow(person, messageInput.value, selectedInterrupt(nowRoot, "choose-now-interrupt"));
+  const nowTime = nowRoot.querySelector<HTMLInputElement>('[data-field="now-time"]');
+  if (messageInput) writeNow(person, messageInput.value, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime);
   const nextRoot = root.querySelector<HTMLElement>('.status-col[data-side="next"]');
   const nextMessage = nextRoot?.querySelector<HTMLInputElement>('[data-field="next-message"]');
   if (nextRoot && nextMessage) {
+    const nextTime = nextRoot.querySelector<HTMLInputElement>('[data-field="next-time"]');
+    if (nextTime) snapTimeField(nextTime);
     const interrupt = selectedInterrupt(nextRoot, "choose-next-interrupt") ?? latestPerson(person).nextInterruptibility ?? person.interruptibility;
-    writeNext(person, nextMessage.value, nextRoot.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? "", interrupt, closing);
+    writeNext(person, nextMessage.value, nextTime?.value ?? "", interrupt, closing);
   }
   const nameInput = root.querySelector<HTMLInputElement>('[data-field="name"]');
   if (nameInput) {
@@ -852,9 +913,10 @@ function persistPopup(person: Person, root: HTMLElement, closing: boolean): void
   const text = root.querySelector<HTMLInputElement>('[data-field="edit-text"]');
   if (!text) return;
   if (root.dataset.editTarget === "next") {
-    const time = root.querySelector<HTMLInputElement>('[data-field="edit-time"]')?.value ?? "";
+    const timeInput = root.querySelector<HTMLInputElement>('[data-field="edit-time"]');
+    if (timeInput) snapTimeField(timeInput);
     const interrupt = latestPerson(person).nextInterruptibility ?? person.interruptibility;
-    writeNext(person, text.value, time, interrupt, closing);
+    writeNext(person, text.value, timeInput?.value ?? "", interrupt, closing);
     return;
   }
   writeNow(person, text.value, null);
@@ -1562,6 +1624,7 @@ function onInput(event: Event): void {
     field === "message" ||
     field === "next-message" ||
     field === "next-time" ||
+    field === "now-time" ||
     field === "edit-text" ||
     field === "edit-time" ||
     target.closest("form[data-edit-event]")
@@ -1657,7 +1720,8 @@ function onChange(event: Event): void {
     addPresetFromInput(target);
     return;
   }
-  if (target.dataset.field === "next-time" || target.dataset.field === "edit-time") {
+  if (target.dataset.field === "next-time" || target.dataset.field === "now-time" || target.dataset.field === "edit-time") {
+    snapTimeField(target);
     persistDialogEdits(false);
     return;
   }

@@ -15,7 +15,7 @@ import {
   refreshGoogleAccessToken,
 } from "./google.ts";
 import { isAllowedCalendarRedirect, isAllowedCalendarUrl, occurrencesFromIcs } from "./schedule.ts";
-import { noteStatusChange } from "./status.ts";
+import { noteStatusChange, snapQuarter } from "./status.ts";
 import type { CalendarOccurrence } from "./schedule.ts";
 import {
   backgroundField,
@@ -212,9 +212,16 @@ function applyPatch(person: StoredPerson, body: unknown): void {
     }
     person.interruptibility = patch.interruptibility;
   }
-  if (person.message !== previousMessage || person.interruptibility !== previousInterruptibility) {
-    noteStatusChange(person, new Date());
+  let chosenStart: Date | null = null;
+  if ("statusSetAt" in patch && patch.statusSetAt != null) {
+    if (typeof patch.statusSetAt !== "string") throw new HttpError(400, "Starts at is invalid");
+    const parsed = Date.parse(patch.statusSetAt);
+    if (!Number.isFinite(parsed)) throw new HttpError(400, "Starts at is invalid");
+    chosenStart = snapQuarter(new Date(parsed));
   }
+  const statusChanged = person.message !== previousMessage || person.interruptibility !== previousInterruptibility;
+  if (statusChanged) noteStatusChange(person, chosenStart ?? new Date());
+  else if (chosenStart) noteStatusChange(person, chosenStart);
   if ("followCalendar" in patch) {
     if (typeof patch.followCalendar !== "boolean") throw new HttpError(400, "followCalendar is invalid");
     person.followCalendar = patch.followCalendar;
@@ -243,7 +250,7 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       if (!Number.isFinite(at)) throw new HttpError(400, "Next needs a time.");
       person.nextMessage = nextMessage;
       person.nextInterruptibility = nextInterruptibility;
-      person.nextAt = new Date(at).toISOString();
+      person.nextAt = snapQuarter(new Date(at)).toISOString();
     }
   }
   if ("background" in patch) {

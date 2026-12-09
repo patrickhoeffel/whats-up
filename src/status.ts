@@ -55,7 +55,15 @@ export function applyDueNext(people: StoredPerson[], now: Date): boolean {
   return changed;
 }
 
-/** Call only when the message or interruptibility actually changed. */
+/** Move a clock time onto 00, 15, 30, or 45. Minutes 53–59 roll into the next hour. */
+export function snapQuarter(date: Date): Date {
+  const snapped = new Date(date.getTime());
+  const rounded = Math.round(snapped.getMinutes() / 15) * 15;
+  snapped.setMinutes(rounded, 0, 0);
+  return snapped;
+}
+
+/** Stamp when this status started, and when it should fall back to the default. */
 export function noteStatusChange(person: StoredPerson, now: Date): void {
   person.statusSetAt = now.toISOString();
   const atDefault =
