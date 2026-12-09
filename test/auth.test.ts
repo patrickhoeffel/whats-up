@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import { sign, verify } from "../src/auth.ts";
-import { GOOGLE_SCOPES, mapCalendarItems, oauthConfigured } from "../src/google.ts";
+import { GOOGLE_SCOPES, mapCalendarItems, oauthConfigured, sizedPhotoUrl } from "../src/google.ts";
 import { createHouseholdServer } from "../src/server.ts";
 
 describe("google sign-in configuration", () => {
@@ -15,6 +15,8 @@ describe("google sign-in configuration", () => {
     assert.ok(GOOGLE_SCOPES.includes("https://www.googleapis.com/auth/calendar.readonly"));
     assert.ok(GOOGLE_SCOPES.includes("https://www.googleapis.com/auth/photospicker.mediaitems.readonly"));
     assert.equal(GOOGLE_SCOPES.includes("openid"), true);
+    assert.equal(sizedPhotoUrl("https://lh3.googleusercontent.com/p/abc", 640), "https://lh3.googleusercontent.com/p/abc=w640");
+    assert.equal(sizedPhotoUrl("https://lh3.googleusercontent.com/p/abc=w2048-h1024", 320), "https://lh3.googleusercontent.com/p/abc=w320");
   });
 
   it("maps calendar items and signs a session cookie", () => {

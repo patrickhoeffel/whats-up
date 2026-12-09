@@ -2098,7 +2098,7 @@ function nextStyle(person: Person): string {
       ? person.background.image
       : null;
   if (image) {
-    return `color:${ink};background-color:${lighten(person.background.color, 0.38)};background-image:linear-gradient(rgba(255,255,255,.55),rgba(255,255,255,.55)),url("${image}");background-size:cover;background-position:center`;
+    return `color:${ink};background-color:${lighten(person.background.color, 0.38)};background-image:linear-gradient(rgba(255,255,255,.55),rgba(255,255,255,.55)),url('${image}');background-size:cover;background-position:center`;
   }
   const color = lighten(person.background.color, 0.38);
   return `color:${ink};background-color:${color};background-image:none`;
@@ -2129,7 +2129,7 @@ function barStyle(person: Person): string {
     person.background.image && /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(person.background.image)
       ? person.background.image
       : null;
-  if (image) return `background-color:${color};background-image:linear-gradient(rgba(0,0,0,.28),rgba(0,0,0,.28)),url("${image}")`;
+  if (image) return `background-color:${color};background-image:linear-gradient(rgba(0,0,0,.28),rgba(0,0,0,.28)),url('${image}')`;
   return `background-color:${color}`;
 }
 

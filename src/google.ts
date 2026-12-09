@@ -121,17 +121,41 @@ export async function listPickedPhoto(accessToken: string, sessionId: string): P
   return { baseUrl, mimeType };
 }
 
+/** Ask Google for a small JPEG. The baseUrl expires and needs the OAuth token, so the server copies the bytes. */
+export function sizedPhotoUrl(baseUrl: string, width: number): string {
+  const trimmed = baseUrl.trim().replace(/=w\d+(-h\d+)?(?:-[a-z]+)*$/i, "");
+  return `${trimmed}=w${width}`;
+}
+
+function looksLikeJpeg(bytes: Buffer, contentType: string): boolean {
+  const type = contentType.toLowerCase();
+  if (type.includes("jpeg") || type.includes("jpg")) return true;
+  return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+}
+
 export async function downloadPickedJpeg(accessToken: string, baseUrl: string): Promise<string> {
-  const joiner = baseUrl.includes("=") ? "" : "=w1200";
-  const response = await fetch(`${baseUrl}${joiner}`, { headers: { authorization: `Bearer ${accessToken}` } });
-  if (!response.ok) throw new Error("Google Photos did not download.");
-  const type = response.headers.get("content-type") ?? "";
-  if (!type.includes("jpeg") && !type.includes("jpg")) {
-    throw new Error("That photo is not a JPEG the board can store. Pick another.");
+  let lastError = "Google Photos did not download.";
+  for (const width of [640, 320]) {
+    const response = await fetch(sizedPhotoUrl(baseUrl, width), {
+      headers: { authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      lastError = "Google Photos did not download.";
+      continue;
+    }
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!looksLikeJpeg(bytes, response.headers.get("content-type") ?? "")) {
+      lastError = "That photo is not a JPEG the board can store. Pick another.";
+      continue;
+    }
+    if (bytes.length > 450_000) {
+      lastError = "That photo is too big to save. Pick another.";
+      continue;
+    }
+    return `data:image/jpeg;base64,${bytes.toString("base64")}`;
   }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > 450_000) throw new Error("That photo is too big to save. Pick another.");
-  return `data:image/jpeg;base64,${bytes.toString("base64")}`;
+  throw new Error(lastError);
 }
 
 export async function deletePhotoPickerSession(accessToken: string, sessionId: string): Promise<void> {
