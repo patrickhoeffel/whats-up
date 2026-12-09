@@ -30,7 +30,7 @@ Production is a single process: `node dist/server.js`. It listens on `PORT` (Clo
 
 ## Where shared data is stored
 
-Phones share one household record: names, background color or photo, message, interruptibility, presets, the day schedule, and an optional private Google Calendar iCal link. The browser does not keep that record. It only remembers vibrate-on-change and 12-hour or 24-hour time (`localStorage` key `household-device-v1`).
+Phones share one household record: names, a background (solid color, gradient, or photo), message, interruptibility, presets, the day schedule, and an optional private Google Calendar iCal link. The browser does not keep that record. It only remembers vibrate-on-change and 12-hour or 24-hour time (`localStorage` key `household-device-v1`).
 
 Pat and Sue start with sample day blocks. The UI labels them Example. They are not from a calendar, and they do not change anyone's status.
 

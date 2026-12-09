@@ -161,7 +161,11 @@ export function toPublic(data: StoredHousehold): Household {
       interruptibility: person.interruptibility,
       followCalendar: person.followCalendar,
       allowOthersToSetStatus: person.allowOthersToSetStatus,
-      background: { color: person.background.color, image: person.background.image },
+      background: {
+        color: person.background.color,
+        image: person.background.image,
+        gradient: person.background.gradient,
+      },
       presets: person.presets.map((preset) => ({ ...preset })),
       events: person.events.map((event) => ({ ...event })),
       examplesCleared: person.examplesCleared,
@@ -199,7 +203,7 @@ function patrick(): StoredPerson {
     followCalendar: false,
     allowOthersToSetStatus: true,
     ...statusDefaults(),
-    background: { color: "#1a4a58", image: null },
+    background: { color: "#1a4a58", image: null, gradient: null },
     presets: [
       preset("patrick-desk", "At my desk", "At my desk", "available"),
       preset("patrick-meeting", "In a meeting", "In a meeting", "busy"),
@@ -228,7 +232,7 @@ function sue(): StoredPerson {
     followCalendar: false,
     allowOthersToSetStatus: true,
     ...statusDefaults(),
-    background: { color: "#7c3a45", image: null },
+    background: { color: "#7c3a45", image: null, gradient: null },
     presets: [
       preset("sue-office", "In the office", "In the basement office", "busy"),
       preset("sue-deep", "Deep work", "Deep work — door closed", "dnd"),
@@ -263,7 +267,7 @@ function placeholder(
     followCalendar: false,
     allowOthersToSetStatus: true,
     ...statusDefaults(),
-    background: { color, image: null },
+    background: { color, image: null, gradient: null },
     presets: [
       preset(`${id}-home`, "Home", "Home", "available"),
       preset(`${id}-out`, "Out", "Out", "busy"),
@@ -494,11 +498,25 @@ export function cleanText(value: unknown, max: number): string {
 
 export function backgroundField(value: unknown): Person["background"] | null {
   if (!value || typeof value !== "object") return null;
-  const background = value as { color?: unknown; image?: unknown };
+  const background = value as { color?: unknown; image?: unknown; gradient?: unknown };
   if (typeof background.color !== "string" || !COLOR_RE.test(background.color)) return null;
-  if (background.image === null) return { color: background.color.toLowerCase(), image: null };
-  if (typeof background.image !== "string" || background.image.length > 500_000 || !IMAGE_RE.test(background.image)) return null;
-  return { color: background.color.toLowerCase(), image: background.image };
+  let image: string | null = null;
+  if (background.image != null) {
+    if (typeof background.image !== "string" || background.image.length > 500_000 || !IMAGE_RE.test(background.image)) return null;
+    image = background.image;
+  }
+  const gradient = gradientField(background.gradient);
+  if (gradient === undefined) return null;
+  return { color: background.color.toLowerCase(), image, gradient };
+}
+
+function gradientField(value: unknown): Person["background"]["gradient"] | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object") return undefined;
+  const gradient = value as { from?: unknown; to?: unknown };
+  if (typeof gradient.from !== "string" || typeof gradient.to !== "string") return undefined;
+  if (!COLOR_RE.test(gradient.from) || !COLOR_RE.test(gradient.to)) return undefined;
+  return { from: gradient.from.toLowerCase(), to: gradient.to.toLowerCase() };
 }
 
 export function presetField(value: unknown): Person["presets"][number] | null {

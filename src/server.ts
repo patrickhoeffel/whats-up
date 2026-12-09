@@ -366,7 +366,7 @@ async function handlePhotoPicker(store: Store, id: string, method: string) {
   const image = await downloadPickedJpeg(token, picked.baseUrl);
   const household = await store.update((data) => {
     const current = mustPerson(data, id);
-    current.background = { color: current.background.color, image };
+    current.background = { color: current.background.color, image, gradient: null };
     current.photosPickerSessionId = null;
   });
   return { done: true, household };

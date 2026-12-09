@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { createStore, selectStoreKind } from "../src/store.ts";
+import { backgroundField, createStore, selectStoreKind } from "../src/store.ts";
 
 const dirs: string[] = [];
 
@@ -55,6 +55,11 @@ describe("household file", () => {
     assert.equal(reopened.people.find((person) => person.id === "sue")?.message, "Upstairs");
     assert.equal(reopened.revision, updated.revision);
     assert.equal(store.kind, "file");
+    const plain = backgroundField({ color: "#1A4A58", image: null });
+    assert.deepEqual(plain, { color: "#1a4a58", image: null, gradient: null });
+    const gradient = backgroundField({ color: "#1a4a58", image: null, gradient: { from: "#1A4A58", to: "#E7B3B8" } });
+    assert.deepEqual(gradient, { color: "#1a4a58", image: null, gradient: { from: "#1a4a58", to: "#e7b3b8" } });
+    assert.equal(backgroundField({ color: "#1a4a58", image: null, gradient: { from: "red", to: "#ffffff" } }), null);
     await store.update((data) => {
       const sue = data.people.find((person) => person.id === "sue");
       if (!sue) throw new Error("missing Sue");

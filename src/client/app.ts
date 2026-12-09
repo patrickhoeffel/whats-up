@@ -6,6 +6,14 @@ import type { DayEvent, Household, Interruptibility, Person, Preset } from "../t
 const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
 const SWATCHES = ["#1a4a58", "#7c3a45", "#245743", "#7a4e16", "#243856", "#5c3d55", "#3f5e62", "#6b3f2a"];
+const GRADIENTS: Array<[string, string]> = [
+  ["#1a4a58", "#7eb8c9"],
+  ["#7c3a45", "#e7b3b8"],
+  ["#1e3a34", "#8fd0a4"],
+  ["#243856", "#e3c27a"],
+  ["#3d2c4a", "#d7a3c3"],
+  ["#4a2c1a", "#f0c27a"],
+];
 
 const INTERRUPT: Record<Interruptibility, { label: string; short: string }> = {
   available: { label: "Available", short: "Available" },
@@ -346,7 +354,7 @@ function personBar(person: Person): string {
   const now = new Date();
   const display = displayedStatus(person, now);
   const open = expandedId === person.id;
-  const ink = person.background.image ? "light" : prefersDarkInk(person.background.color) ? "dark" : "light";
+  const ink = barInk(person);
   const message = display.message.trim();
   const setAt = person.statusSetAt ? formatStatusWhen(person.statusSetAt, effectiveHour12()) : "";
   return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(person)}">
@@ -421,11 +429,27 @@ function panelHtml(person: Person, now: Date): string {
     <h3 class="section-label">Background</h3>
     <div class="swatches">
       ${SWATCHES.map((color) => {
-        const on = !person.background.image && person.background.color.toLowerCase() === color;
+        const on = !person.background.image && !person.background.gradient && person.background.color.toLowerCase() === color;
         return `<button class="swatch" type="button" data-action="swatch" data-color="${color}" style="background:${color}" aria-label="${color}" aria-pressed="${on ? "true" : "false"}"></button>`;
       }).join("")}
       <label class="swatch" style="background:${esc(person.background.color)}" aria-label="Custom color">
         <input data-field="color" type="color" value="${esc(safeColor(person.background.color))}" aria-label="Custom color">
+      </label>
+    </div>
+    <h3 class="section-label">Gradient</h3>
+    <div class="swatches">
+      ${GRADIENTS.map(([from, to]) => {
+        const current = person.background.gradient;
+        const on = !person.background.image && current?.from === from && current?.to === to;
+        return `<button class="swatch gradient" type="button" data-action="gradient" data-from="${from}" data-to="${to}" style="background:linear-gradient(160deg, ${from}, ${to})" aria-label="Gradient ${from} to ${to}" aria-pressed="${on ? "true" : "false"}"></button>`;
+      }).join("")}
+    </div>
+    <div class="times">
+      <label class="field">From
+        <input data-field="gradient-from" type="color" value="${esc(safeColor(person.background.gradient?.from ?? person.background.color))}" aria-label="Gradient start">
+      </label>
+      <label class="field">To
+        <input data-field="gradient-to" type="color" value="${esc(safeColor(person.background.gradient?.to ?? "#e7b3b8"))}" aria-label="Gradient end">
       </label>
     </div>
     <div class="row" style="margin-top:8px">
@@ -835,12 +859,20 @@ function onClick(event: MouseEvent): void {
   if (action === "swatch") {
     const color = target.dataset.color;
     if (!color) return;
-    const background = { color, image: null };
+    const background = { color, image: null, gradient: null };
+    savePatch(person.id, { background }, { background });
+    return;
+  }
+  if (action === "gradient") {
+    const from = target.dataset.from;
+    const to = target.dataset.to;
+    if (!from || !to) return;
+    const background = { color: from, image: null, gradient: { from, to } };
     savePatch(person.id, { background }, { background });
     return;
   }
   if (action === "remove-photo") {
-    const background = { color: person.background.color, image: null };
+    const background = { color: person.background.color, image: null, gradient: person.background.gradient };
     savePatch(person.id, { background }, { background });
     return;
   }
@@ -913,7 +945,8 @@ function onInput(event: Event): void {
   }
   if (field === "color" && target instanceof HTMLInputElement) {
     const color = target.value;
-    patchLocal(personId, { background: { color, image: null } });
+    const background = { color, image: null, gradient: null };
+    patchLocal(personId, { background });
     const bar = target.closest<HTMLElement>(".bar");
     if (bar) {
       bar.style.backgroundColor = color;
@@ -921,7 +954,22 @@ function onInput(event: Event): void {
       bar.dataset.ink = prefersDarkInk(color) ? "dark" : "light";
     }
     debounce(`color:${personId}`, 250, () => {
-      savePatch(personId, { background: { color, image: null } }, undefined, false);
+      savePatch(personId, { background }, undefined, false);
+    });
+  }
+  if ((field === "gradient-from" || field === "gradient-to") && target instanceof HTMLInputElement) {
+    const root = target.closest(".panel");
+    const from = root?.querySelector<HTMLInputElement>('[data-field="gradient-from"]')?.value ?? target.value;
+    const to = root?.querySelector<HTMLInputElement>('[data-field="gradient-to"]')?.value ?? target.value;
+    const background = { color: from, image: null, gradient: { from, to } };
+    patchLocal(personId, { background });
+    const bar = target.closest<HTMLElement>(".bar");
+    if (bar) {
+      bar.style.backgroundImage = `linear-gradient(160deg, ${from}, ${to})`;
+      bar.dataset.ink = barInk({ ...state!.people.find((person) => person.id === personId)!, background });
+    }
+    debounce(`gradient:${personId}`, 250, () => {
+      savePatch(personId, { background }, undefined, false);
     });
   }
 }
@@ -972,7 +1020,7 @@ function onChange(event: Event): void {
     void compressImage(file)
       .then((image) => {
         const color = state?.people.find((person) => person.id === personId)?.background.color ?? "#1a4a58";
-        const background = { color, image };
+        const background = { color, image, gradient: null };
         savePatch(personId, { background }, { background });
       })
       .catch((error: unknown) => {
@@ -1263,14 +1311,36 @@ function safeColor(value: string): string {
   return /^#[0-9a-f]{6}$/i.test(value) ? value : "#1a4a58";
 }
 
+function barInk(person: Person): "light" | "dark" {
+  if (person.background.image) return "light";
+  const gradient = person.background.gradient;
+  if (gradient) {
+    const fromDark = prefersDarkInk(gradient.from);
+    const toDark = prefersDarkInk(gradient.to);
+    if (fromDark && toDark) return "dark";
+    return "light";
+  }
+  return prefersDarkInk(person.background.color) ? "dark" : "light";
+}
+
 function barStyle(person: Person): string {
   const color = safeColor(person.background.color);
   const image =
     person.background.image && /^data:image\/jpeg;base64,[a-z0-9+/]+={0,2}$/i.test(person.background.image)
       ? person.background.image
       : null;
-  if (!image) return `background-color:${color}`;
-  return `background-color:${color};background-image:linear-gradient(rgba(0,0,0,.28),rgba(0,0,0,.28)),url("${image}")`;
+  if (image) return `background-color:${color};background-image:linear-gradient(rgba(0,0,0,.28),rgba(0,0,0,.28)),url("${image}")`;
+  const gradient = person.background.gradient;
+  if (gradient) {
+    const from = gradient.from.toLowerCase();
+    const to = gradient.to.toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(from) && /^#[0-9a-f]{6}$/.test(to)) {
+      const mixed = prefersDarkInk(from) !== prefersDarkInk(to);
+      const wash = mixed ? "linear-gradient(rgba(0,0,0,.35),rgba(0,0,0,.35))," : "";
+      return `background-color:${from};background-image:${wash}linear-gradient(160deg, ${from}, ${to})`;
+    }
+  }
+  return `background-color:${color}`;
 }
 
 function icon(kind: Interruptibility): string {

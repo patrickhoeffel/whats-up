@@ -4,9 +4,15 @@ export type Interruptibility = (typeof INTERRUPT_ORDER)[number];
 
 export type EventSource = "example" | "manual" | "google";
 
+export type Gradient = {
+  from: string;
+  to: string;
+};
+
 export type Background = {
   color: string;
   image: string | null;
+  gradient: Gradient | null;
 };
 
 export type Preset = {
