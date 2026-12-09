@@ -138,20 +138,52 @@ select:focus-visible {
   margin: 8px;
   padding: 12px;
   border-radius: 14px;
-  background: rgba(255, 252, 248, 0.96);
+  background: #fffdfb;
   color: #1c1917;
+  color-scheme: light;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-height: 0;
   overflow: auto;
 }
 
 .status-edit-title {
   margin: 0;
+  min-width: 0;
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
+}
+
+.dialog-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--paper);
+  padding-bottom: 4px;
+}
+
+.status-edit .dialog-bar { background: #fffdfb; }
+
+.dialog-x {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  margin-left: auto;
+  border: 1px solid #d6d3d1;
+  border-radius: 12px;
+  background: #fff;
+  color: #1c1917;
+  font-size: 28px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
 }
 
 .bar.dragging {
@@ -457,14 +489,24 @@ select:focus-visible {
 }
 
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
-.field input, .field textarea { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 16px; min-height: 44px; color: var(--ink); }
+.field input, .field textarea { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 16px; min-height: 44px; color: #1c1917; caret-color: #1c1917; }
 .field.grow { flex: 1; min-width: 0; }
+
+.status-pair { display: flex; flex-direction: column; gap: 16px; }
+.status-col { min-width: 0; }
 
 .panel textarea,
 .panel input[type="text"],
 .panel input[type="time"],
 .panel input[type="url"],
-.panel select {
+.panel input[type="number"],
+.panel select,
+.status-edit textarea,
+.status-edit input[type="text"],
+.status-edit input[type="time"],
+.status-edit input[type="url"],
+.status-edit input[type="number"],
+.status-edit select {
   width: 100%;
   min-height: 44px;
   margin-top: 4px;
@@ -472,14 +514,41 @@ select:focus-visible {
   border-radius: 10px;
   border: 1px solid #d6d3d1;
   background: #fff;
-  color: var(--ink);
+  color: #1c1917;
+  color-scheme: light;
+  caret-color: #1c1917;
+  -webkit-text-fill-color: #1c1917;
   font-size: 16px;
   font-weight: 500;
   letter-spacing: 0;
   text-transform: none;
 }
 
-.panel textarea { resize: none; line-height: 1.3; }
+.panel input::placeholder,
+.status-edit input::placeholder,
+.panel textarea::placeholder {
+  color: #78716c;
+  -webkit-text-fill-color: #78716c;
+  opacity: 1;
+}
+
+.panel input[type="time"]::-webkit-datetime-edit,
+.status-edit input[type="time"]::-webkit-datetime-edit,
+.panel input[type="time"]::-webkit-datetime-edit-fields-wrapper,
+.status-edit input[type="time"]::-webkit-datetime-edit-fields-wrapper,
+.panel input[type="time"]::-webkit-datetime-edit-text,
+.status-edit input[type="time"]::-webkit-datetime-edit-text,
+.panel input[type="time"]::-webkit-datetime-edit-hour-field,
+.status-edit input[type="time"]::-webkit-datetime-edit-hour-field,
+.panel input[type="time"]::-webkit-datetime-edit-minute-field,
+.status-edit input[type="time"]::-webkit-datetime-edit-minute-field,
+.panel input[type="time"]::-webkit-datetime-edit-ampm-field,
+.status-edit input[type="time"]::-webkit-datetime-edit-ampm-field {
+  color: #1c1917;
+  background: transparent;
+}
+
+.panel textarea, .status-edit textarea { resize: none; line-height: 1.3; }
 
 .picks, .mini-picks {
   display: grid;
@@ -648,6 +717,15 @@ select:focus-visible {
   padding: 10px 12px;
   font-weight: 650;
   font-size: 15px;
+}
+
+.btn.save {
+  background: var(--accent, #1c1917);
+  color: var(--accent-ink, #fff);
+}
+
+.btn.save:disabled {
+  opacity: 0.45;
 }
 
 .btn.ghost { background: #fff; color: #1c1917; border: 1px solid #d6d3d1; }

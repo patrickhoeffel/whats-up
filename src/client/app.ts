@@ -33,6 +33,7 @@ let banner: string | null = null;
 let offline = false;
 let loadError: string | null = null;
 let rendering = false;
+let committing = false;
 let saves = 0;
 let saveSeq = 0;
 let queue: Promise<void> = Promise.resolve();
@@ -88,6 +89,7 @@ app.addEventListener("submit", onSubmit);
 app.addEventListener("focusout", () => {
   if (!rendering) flushDebounce();
 });
+document.addEventListener("keydown", onKeyDown);
 app.addEventListener("pointerdown", onPointerDown);
 app.addEventListener("pointermove", onPointerMove);
 app.addEventListener("pointerup", onPointerUp);
@@ -178,9 +180,14 @@ function onPointerDown(event: PointerEvent): void {
     suppressClick = true;
     pullPointer = null;
     pullReady = false;
+    persistDialogEdits(true);
+    persistPendingCreates();
+    flushDebounce();
     statusEditId = personId;
     statusEditTarget = wantsNext ? "next" : "now";
     expandedId = null;
+    editingPresets = false;
+    editingEventId = null;
     render();
   }, 450);
 }
@@ -455,7 +462,7 @@ function view(): string {
     }</div></main>`;
   }
   if (session.oauthConfigured && !session.personId) return signInScreen();
-  const open = expandedId ? " has-open" : "";
+  const open = expandedId || statusEditId ? " has-open" : "";
   return `<main class="stage">
     <h1 class="sr-only">Household status</h1>
     ${identityBar()}
@@ -513,7 +520,9 @@ function personBar(person: Person): string {
   const hour12 = effectiveHour12();
   const display = displayedStatus(person, now);
   const next = upcomingChange(person, now);
-  const open = expandedId === person.id;
+  const sheetOpen = expandedId === person.id;
+  const popupOpen = statusEditId === person.id;
+  const open = sheetOpen || popupOpen;
   const background = shownBackground(person);
   const painted = { ...person, background };
   const ink = barInk(painted);
@@ -522,7 +531,7 @@ function personBar(person: Person): string {
   const dot = overrideShowsDot(person.background, viewerBackgrounds[person.id], session.personId === person.id);
   const nextInk = nextInkOf(painted);
   const showNext = person.showNext !== false;
-  const showingSplit = showNext && statusEditId !== person.id && !open;
+  const showingSplit = showNext && !popupOpen && !sheetOpen;
   const nowFace = `<button class="now" type="button" data-action="toggle" aria-label="${esc(person.name)} now: ${esc(message || "No status")}, ${esc(INTERRUPT[display.interruptibility].label)}${since ? `, ${since}` : ""}. Show the day">
             ${showNext ? `<span class="kicker">Now</span>` : ""}
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
@@ -544,9 +553,9 @@ function personBar(person: Person): string {
       <span class="word">${esc(INTERRUPT[display.interruptibility].short)}</span>
     </button>`;
   const middle =
-    statusEditId === person.id
+    popupOpen
       ? `${presetHoldPanel(person)}${availability}`
-      : open
+      : sheetOpen
         ? `${
             isSelf(person)
               ? panelHtml(person, now)
@@ -559,7 +568,7 @@ function personBar(person: Person): string {
           : `${nowFace}${availability}`;
   return `<article class="bar${open ? " open" : ""}${showingSplit ? " split" : ""}" data-person="${esc(person.id)}" data-show-next="${showNext ? "true" : "false"}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
     ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
-    <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
+    <button class="name-rail" type="button" data-action="toggle" aria-expanded="${sheetOpen ? "true" : "false"}" aria-label="${esc(person.name)}. ${sheetOpen ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
     ${middle}
   </article>`;
 }
@@ -567,39 +576,53 @@ function personBar(person: Person): string {
 function panelHtml(person: Person, now: Date): string {
   const hour12 = effectiveHour12();
   const display = displayedStatus(person, now);
-  return `<div class="panel">
-    <div class="panel-top">
-      <h3 class="section-label">Now</h3>
-      <button class="text-btn" type="button" data-action="collapse">Close</button>
+  const accent = safeColor(person.background.color);
+  return `<div class="panel" role="dialog" aria-modal="true" aria-label="Status" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
+    <div class="dialog-bar">
+      <span class="section-label">Status</span>
+      ${closeButton("collapse")}
     </div>
     ${
       display.fromCalendar
         ? `<p class="note">The bar is showing “${esc(display.message)}” from the calendar until that event ends.</p>`
         : ""
     }
-    <label class="field">Status
-      <input data-field="message" type="text" maxlength="140" value="${esc(person.message)}" placeholder="What are you doing?">
-    </label>
-    ${interruptPicks("pick-interrupt", person.interruptibility, "Now availability")}
-    <button class="btn" type="button" data-action="save-now">Save Now</button>
-    <h3 class="section-label">Next</h3>
-    <label class="field">Status
-      <input data-field="next-message" type="text" maxlength="140" value="${esc(person.nextMessage ?? "")}" placeholder="What comes next?">
-    </label>
-    <label class="field">Starts at
-      <input data-field="next-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
-    </label>
-    ${interruptPicks("choose-next-interrupt", person.nextInterruptibility ?? "available", "Next availability")}
-    <div class="row">
-      <button class="btn" type="button" data-action="save-next">Save Next</button>
-      ${person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear Next</button>` : ""}
+    <div class="status-pair">
+      <section class="status-col" data-side="now">
+        <h3 class="section-label">Now</h3>
+        <div class="chips">
+          ${presetChoices(person, "apply-preset")}
+          <button class="chip plus" type="button" data-action="start-add-preset" aria-label="New preset">+</button>
+        </div>
+        <div class="new-preset" hidden>
+          <label class="field">Preset name
+            <input data-field="new-preset-label" type="text" maxlength="24" placeholder="Name" enterkeyhint="done">
+          </label>
+          <p class="hint">It is added when you leave this field.</p>
+        </div>
+        <label class="field">Status
+          <input data-field="message" type="text" maxlength="140" value="${esc(person.message)}" placeholder="What are you doing?">
+        </label>
+        <div class="picks">
+          ${interruptPicksInner("choose-now-interrupt", person.interruptibility)}
+        </div>
+      </section>
+      <section class="status-col" data-side="next">
+        <h3 class="section-label">Next</h3>
+        <div class="chips">${presetChoices(person, "apply-next-preset")}</div>
+        <label class="field">Status
+          <input data-field="next-message" type="text" maxlength="140" value="${esc(person.nextMessage ?? "")}" placeholder="What comes next?">
+        </label>
+        <label class="field">Starts at
+          <input data-field="next-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
+        </label>
+        <div class="picks">
+          ${interruptPicksInner("choose-next-interrupt", person.nextInterruptibility ?? "available")}
+        </div>
+        ${person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear</button>` : ""}
+      </section>
     </div>
-    <h3 class="section-label">Presets</h3>
-    <div class="chips">
-      ${presetChoices(person)}
-      ${hasAsleep(person) ? "" : `<button class="chip" type="button" data-action="add-asleep">Add Asleep</button>`}
-    </div>
-    <p class="hint">Tap a preset to set Now. Hold the Next side of your bar to set Next instead. Asleep means do not disturb.</p>
+    <p class="hint">Changes save as you go. Escape closes this.</p>
     <label class="check"><input data-field="show-next" type="checkbox" ${person.showNext !== false ? "checked" : ""}> <span>Show Next on my bar</span></label>
     <label class="check"><input data-field="allow-others" type="checkbox" ${person.allowOthersToSetStatus ? "checked" : ""}> <span>Others can set my status</span></label>
     <h3 class="section-label">Name on the bar</h3>
@@ -640,15 +663,19 @@ function panelHtml(person: Person, now: Date): string {
   </div>`;
 }
 
+function closeButton(action: string): string {
+  return `<button class="dialog-x" type="button" data-action="${action}" aria-label="Close"><span aria-hidden="true">×</span></button>`;
+}
+
 function presetHoldPanel(person: Person): string {
   const nextMode = statusEditTarget === "next";
   const message = nextMode ? person.nextMessage ?? "" : person.message;
-  const selected = nextMode ? person.nextInterruptibility ?? "available" : person.interruptibility;
-  return `<div class="status-edit" data-edit-target="${nextMode ? "next" : "now"}">
-    <p class="status-edit-title">${nextMode ? "Set Next" : "Set Now"}</p>
-    <label class="field">${nextMode ? "Next status" : "Now status"}
-      <input data-field="edit-text" type="text" maxlength="140" value="${esc(message)}" placeholder="${nextMode ? "What comes next?" : "What are you doing?"}">
-    </label>
+  const accent = safeColor(person.background.color);
+  return `<div class="status-edit" role="dialog" aria-modal="true" aria-label="${nextMode ? "Set Next" : "Set Now"}" data-edit-target="${nextMode ? "next" : "now"}" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
+    <div class="dialog-bar">
+      <p class="status-edit-title">${nextMode ? "Set Next" : "Set Now"}</p>
+      ${closeButton("close-status-edit")}
+    </div>
     ${
       nextMode
         ? `<label class="field">Starts at
@@ -656,13 +683,12 @@ function presetHoldPanel(person: Person): string {
     </label>`
         : ""
     }
-    <div class="chips">
-      ${presetChoices(person, "use-status-choice")}
-    </div>
-    ${interruptPicks("choose-edit-interrupt", selected, nextMode ? "Next availability" : "Now availability")}
-    <button class="btn" type="button" data-action="save-status-edit">Save</button>
+    <div class="chips">${presetChoices(person, "use-status-choice")}</div>
+    <label class="field">${nextMode ? "Next status" : "Now status"}
+      <input data-field="edit-text" type="text" maxlength="140" value="${esc(message)}" placeholder="${nextMode ? "What comes next?" : "What are you doing?"}">
+    </label>
+    <p class="hint">Changes save as you go. A preset returns you to the board.</p>
     ${nextMode && person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear Next</button>` : ""}
-    <button class="text-btn" type="button" data-action="close-status-edit">Cancel</button>
   </div>`;
 }
 
@@ -685,11 +711,15 @@ function presetChoices(person: Person, action = "apply-preset"): string {
 
 function interruptPicks(action: string, selected: Interruptibility, label: string): string {
   return `<div class="picks" role="radiogroup" aria-label="${esc(label)}">
-      ${INTERRUPT_ORDER.map((key) => {
-        const on = selected === key;
-        return `<button class="pick" type="button" data-action="${action}" data-value="${key}" role="radio" aria-checked="${on ? "true" : "false"}" aria-pressed="${on ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
-      }).join("")}
+      ${interruptPicksInner(action, selected)}
     </div>`;
+}
+
+function interruptPicksInner(action: string, selected: Interruptibility): string {
+  return INTERRUPT_ORDER.map((key) => {
+    const on = selected === key;
+    return `<button class="pick" type="button" data-action="${action}" data-value="${key}" role="radio" aria-checked="${on ? "true" : "false"}" aria-pressed="${on ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
+  }).join("");
 }
 
 function nextTimeValue(iso: string | null): string {
@@ -707,11 +737,191 @@ function timeInputToIso(value: string): string | null {
   return at.toISOString();
 }
 
-function pressedInterrupt(root: ParentNode | null | undefined, action: string): Interruptibility {
-  const pressed = root?.querySelector<HTMLElement>(`[data-action="${action}"][aria-pressed="true"]`);
+function selectedInterrupt(root: ParentNode, action: string): Interruptibility | null {
+  const pressed = root.querySelector<HTMLElement>(`[data-action="${action}"][aria-pressed="true"]`);
   const value = pressed?.dataset.value;
   if (value === "available" || value === "busy" || value === "dnd") return value;
-  return "available";
+  return null;
+}
+
+function latestPerson(person: Person): Person {
+  return state?.people.find((item) => item.id === person.id) ?? person;
+}
+
+function writeNow(person: Person, raw: string, interruptibility: Interruptibility | null): void {
+  const latest = latestPerson(person);
+  const message = raw.replace(/\s+/g, " ").trim().slice(0, 140);
+  const interrupt = interruptibility ?? latest.interruptibility;
+  if (message === latest.message && interrupt === latest.interruptibility) return;
+  const presets = asleepPreset(latest, message.toLowerCase() === "asleep");
+  savePatch(
+    latest.id,
+    { message, interruptibility: interrupt, followCalendar: false, ...(presets ? { presets } : {}) },
+    { message, interruptibility: interrupt, followCalendar: false, ...(presets ? { presets } : {}) },
+    false,
+  );
+}
+
+function writeNext(person: Person, rawMessage: string, time: string, interruptibility: Interruptibility, closing: boolean): void {
+  const latest = latestPerson(person);
+  const trimmed = rawMessage.replace(/\s+/g, " ").trim().slice(0, 140);
+  if (!trimmed) {
+    if (latest.nextMessage) {
+      savePatch(latest.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null }, false);
+    }
+    return;
+  }
+  const nextAt = timeInputToIso(time);
+  if (!nextAt) {
+    if (closing) showBanner("Choose a time for Next.");
+    return;
+  }
+  const sameTime = Boolean(latest.nextAt) && nextTimeValue(latest.nextAt) === time;
+  if (trimmed === (latest.nextMessage ?? "") && interruptibility === latest.nextInterruptibility && sameTime) return;
+  const presets = asleepPreset(latestPerson(latest), trimmed.toLowerCase() === "asleep");
+  savePatch(
+    latest.id,
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
+    false,
+  );
+}
+
+function persistPanel(person: Person, root: HTMLElement, closing: boolean): void {
+  const nowRoot = root.querySelector<HTMLElement>('.status-col[data-side="now"]') ?? root;
+  const messageInput = nowRoot.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field="message"]');
+  if (messageInput) writeNow(person, messageInput.value, selectedInterrupt(nowRoot, "choose-now-interrupt"));
+  const nextRoot = root.querySelector<HTMLElement>('.status-col[data-side="next"]');
+  const nextMessage = nextRoot?.querySelector<HTMLInputElement>('[data-field="next-message"]');
+  if (nextRoot && nextMessage) {
+    const interrupt = selectedInterrupt(nextRoot, "choose-next-interrupt") ?? latestPerson(person).nextInterruptibility ?? person.interruptibility;
+    writeNext(person, nextMessage.value, nextRoot.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? "", interrupt, closing);
+  }
+  const nameInput = root.querySelector<HTMLInputElement>('[data-field="name"]');
+  if (nameInput) {
+    const name = nameInput.value.replace(/\s+/g, " ").trim().slice(0, 40);
+    const latest = latestPerson(person);
+    if (!name) {
+      if (closing && nameInput.value.trim() === "") showBanner("Name can't be empty.");
+    } else if (name !== latest.name) {
+      savePatch(latest.id, { name }, { name }, false);
+    }
+  }
+  const defaultMessage = root.querySelector<HTMLInputElement>('[data-field="default-message"]');
+  if (defaultMessage) {
+    const value = defaultMessage.value.replace(/\s+/g, " ").trim().slice(0, 140);
+    const latest = latestPerson(person);
+    if (value !== latest.defaultMessage) savePatch(latest.id, { defaultMessage: value }, { defaultMessage: value }, false);
+  }
+  const duration = root.querySelector<HTMLInputElement>('[data-field="default-duration"]');
+  if (duration) {
+    const raw = duration.value.trim();
+    const defaultDurationMinutes = raw === "" ? null : Number(raw);
+    const valid =
+      defaultDurationMinutes === null ||
+      (Number.isInteger(defaultDurationMinutes) && defaultDurationMinutes >= 1 && defaultDurationMinutes <= 10080);
+    const latest = latestPerson(person);
+    if (valid && defaultDurationMinutes !== (latest.defaultDurationMinutes ?? null)) {
+      savePatch(latest.id, { defaultDurationMinutes }, { defaultDurationMinutes }, false);
+    } else if (!valid && closing) {
+      showBanner("Use a whole number of minutes, or leave it blank.");
+    }
+  }
+}
+
+function persistPopup(person: Person, root: HTMLElement, closing: boolean): void {
+  const text = root.querySelector<HTMLInputElement>('[data-field="edit-text"]');
+  if (!text) return;
+  if (root.dataset.editTarget === "next") {
+    const time = root.querySelector<HTMLInputElement>('[data-field="edit-time"]')?.value ?? "";
+    const interrupt = latestPerson(person).nextInterruptibility ?? person.interruptibility;
+    writeNext(person, text.value, time, interrupt, closing);
+    return;
+  }
+  writeNow(person, text.value, null);
+}
+
+function persistDialogEdits(closing: boolean): void {
+  if (!state || committing) return;
+  committing = true;
+  try {
+    for (const root of Array.from(document.querySelectorAll<HTMLElement>(".panel, .status-edit"))) {
+      const personId = root.closest<HTMLElement>("[data-person]")?.dataset.person;
+      const person = state.people.find((item) => item.id === personId);
+      if (!person) continue;
+      if (root.classList.contains("status-edit")) persistPopup(person, root, closing);
+      else persistPanel(person, root, closing);
+    }
+    const editForm = document.querySelector<HTMLFormElement>("form[data-edit-event]");
+    if (editForm) commitEventForm(editForm, "live");
+  } finally {
+    committing = false;
+  }
+}
+
+function persistPendingCreates(): void {
+  if (!state) return;
+  for (const input of Array.from(document.querySelectorAll<HTMLInputElement>('[data-field="new-preset-label"]'))) {
+    addPresetFromInput(input, false);
+  }
+  const add = document.querySelector<HTMLFormElement>("form[data-add-event]");
+  const title = add?.querySelector<HTMLInputElement>('input[name="title"]')?.value.trim() ?? "";
+  if (add && title) commitEventForm(add, "close");
+}
+
+function addPresetFromInput(input: HTMLInputElement, renderAfter = true): void {
+  if (!state) return;
+  const personId = input.closest<HTMLElement>("[data-person]")?.dataset.person;
+  const person = state.people.find((item) => item.id === personId);
+  if (!person) return;
+  const label = input.value.replace(/\s+/g, " ").trim().slice(0, 24);
+  if (!label) return;
+  if (person.presets.length >= 8) {
+    showBanner("Remove a preset first — eight is the limit.");
+    return;
+  }
+  const root = input.closest(".panel, .status-edit") ?? input.parentElement;
+  const messageInput = root?.querySelector<HTMLInputElement>('[data-field="message"], [data-field="edit-text"]');
+  const message = (messageInput?.value ?? person.message).replace(/\s+/g, " ").trim().slice(0, 140) || label;
+  const nowRoot = root?.querySelector<HTMLElement>('.status-col[data-side="now"]') ?? root;
+  const interruptibility = (nowRoot ? selectedInterrupt(nowRoot, "choose-now-interrupt") : null) ?? person.interruptibility;
+  const presets = [...person.presets, { id: uid(), label, message, interruptibility }];
+  input.value = "";
+  savePatch(person.id, { presets }, { presets }, renderAfter);
+}
+
+function dismissPopup(): void {
+  if (!statusEditId) return;
+  persistDialogEdits(true);
+  flushDebounce();
+  statusEditId = null;
+  render();
+}
+
+function dismissConfig(): void {
+  if (!expandedId) return;
+  persistDialogEdits(true);
+  persistPendingCreates();
+  flushDebounce();
+  expandedId = null;
+  editingPresets = false;
+  editingEventId = null;
+  render();
+}
+
+function onKeyDown(event: KeyboardEvent): void {
+  if (!state) return;
+  const target = event.target;
+  if (event.key === "Enter" && target instanceof HTMLInputElement && target.dataset.field === "new-preset-label") {
+    event.preventDefault();
+    addPresetFromInput(target);
+    return;
+  }
+  if (event.key !== "Escape") return;
+  if (!statusEditId && !expandedId) return;
+  event.preventDefault();
+  if (statusEditId) dismissPopup();
+  else dismissConfig();
 }
 
 function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility, addAsleep: boolean): void {
@@ -762,13 +972,14 @@ function asleepPreset(person: Person, addAsleep: boolean): Person["presets"] | n
 }
 
 function othersStatusPanel(person: Person, now: Date): string {
-  return `<div class="panel">
-    <div class="panel-top">
-      <label class="field grow">Up to
-        <textarea data-field="message" rows="2" maxlength="140">${esc(person.message)}</textarea>
-      </label>
-      <button class="text-btn" type="button" data-action="collapse">Close</button>
+  return `<div class="panel" role="dialog" aria-modal="true" aria-label="${esc(person.name)}" style="--accent:${safeColor(person.background.color)};--accent-ink:${prefersDarkInk(person.background.color) ? "#1a1714" : "#fff"}">
+    <div class="dialog-bar">
+      <p class="day-title">${esc(person.name)}</p>
+      ${closeButton("collapse")}
     </div>
+    <label class="field">Status
+      <textarea data-field="message" rows="2" maxlength="140">${esc(person.message)}</textarea>
+    </label>
     <div class="picks" role="radiogroup" aria-label="Interruptibility">
       ${INTERRUPT_ORDER.map((key) => {
         const selected = person.interruptibility === key;
@@ -791,8 +1002,8 @@ function othersStatusPanel(person: Person, now: Date): string {
 
 function readOnlyPanel(person: Person, now: Date): string {
   const display = displayedStatus(person, now);
-  return `<div class="panel">
-    <div class="panel-top"><p class="day-title">${esc(display.message || "No status")}</p><button class="text-btn" type="button" data-action="collapse">Close</button></div>
+  return `<div class="panel" role="dialog" aria-modal="true" aria-label="${esc(display.message || "Status")}">
+    <div class="dialog-bar"><p class="day-title">${esc(display.message || "No status")}</p>${closeButton("collapse")}</div>
     <p class="meta">${esc(INTERRUPT[display.interruptibility].label)}</p>
     ${agendaHtml(person, now, effectiveHour12(), true)}
     <p class="hint">${esc(person.name)} doesn't allow other people to set their status.</p>
@@ -839,7 +1050,7 @@ function backgroundControls(
 function presetsHtml(person: Person): string {
   if (editingPresets) {
     return `<div class="row-head"><h3>Presets</h3><button class="text-btn" type="button" data-action="done-presets">Done</button></div>
-      <button class="btn ghost" type="button" data-action="save-preset">Save current</button>
+      <button class="btn ghost" type="button" data-action="save-preset">Add this status</button>
       ${person.presets
         .map(
           (preset) => `<div class="preset-card">
@@ -864,7 +1075,7 @@ function presetsHtml(person: Person): string {
           return `<button class="chip${active ? " active" : ""}" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`;
         })
         .join("")}
-      <button class="chip" type="button" data-action="save-preset">Save current</button>
+      <button class="chip" type="button" data-action="save-preset">Add this status</button>
     </div>`;
 }
 
@@ -918,7 +1129,6 @@ function eventRow(
           : `<div class="times"><input name="start" type="time" value="${minutesToHm(event.startMin)}" required><input name="end" type="time" value="${minutesToHm(event.endMin)}" required></div>`
       }
       <select name="interrupt">${interruptOptions(event.interruptibility)}</select>
-      <button class="btn" type="submit">Save block</button>
     </form></li>`;
   }
   const when = event.allDay
@@ -1075,36 +1285,60 @@ function onClick(event: MouseEvent): void {
   if (!person) return;
 
   if (action === "toggle") {
-    expandedId = expandedId === person.id ? null : person.id;
-    if (expandedId !== person.id) {
-      editingPresets = false;
-      editingEventId = null;
-    } else {
-      editingPresets = false;
-      editingEventId = null;
+    if (expandedId === person.id) {
+      dismissConfig();
+      return;
     }
-    render();
-    return;
-  }
-  if (action === "collapse") {
-    expandedId = null;
+    if (expandedId || statusEditId) {
+      persistDialogEdits(true);
+      persistPendingCreates();
+      flushDebounce();
+    }
+    statusEditId = null;
+    expandedId = person.id;
     editingPresets = false;
     editingEventId = null;
     render();
     return;
   }
-  if (action === "close-status-edit") {
-    statusEditId = null;
-    render();
+  if (action === "collapse") {
+    dismissConfig();
     return;
   }
-  if (action === "choose-edit-interrupt" || action === "choose-next-interrupt") {
+  if (action === "close-status-edit") {
+    dismissPopup();
+    return;
+  }
+  if (action === "choose-edit-interrupt" || action === "choose-next-interrupt" || action === "choose-now-interrupt") {
     const group = target.closest(".picks");
     group?.querySelectorAll<HTMLElement>(`[data-action="${action}"]`).forEach((button) => {
       const on = button === target;
       button.setAttribute("aria-pressed", on ? "true" : "false");
       button.setAttribute("aria-checked", on ? "true" : "false");
     });
+    persistDialogEdits(false);
+    return;
+  }
+  if (action === "apply-next-preset") {
+    const interruptibility = target.dataset.interrupt;
+    if (interruptibility !== "available" && interruptibility !== "busy" && interruptibility !== "dnd") return;
+    const time = target.closest(".status-col")?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? nextTimeValue(person.nextAt);
+    saveNextStatus(person, target.dataset.message ?? "", interruptibility, time, target.dataset.builtin === "asleep");
+    return;
+  }
+  if (action === "start-add-preset") {
+    const box = target.closest(".panel, .status-edit")?.querySelector<HTMLElement>(".new-preset");
+    if (box) box.hidden = false;
+    box?.querySelector("input")?.focus();
+    return;
+  }
+  if (action === "create-preset") {
+    const input = target.closest(".panel, .status-edit")?.querySelector<HTMLInputElement>('[data-field="new-preset-label"]');
+    if (!input || !input.value.trim()) {
+      showBanner("Name the preset.");
+      return;
+    }
+    addPresetFromInput(input);
     return;
   }
   if (action === "use-status-choice") {
@@ -1112,27 +1346,6 @@ function onClick(event: MouseEvent): void {
     const interruptibility = target.dataset.interrupt;
     if (interruptibility !== "available" && interruptibility !== "busy" && interruptibility !== "dnd") return;
     saveChosenStatus(person, message, interruptibility, target.dataset.builtin === "asleep");
-    return;
-  }
-  if (action === "save-status-edit") {
-    const root = target.closest(".status-edit");
-    const message = root?.querySelector<HTMLInputElement>('[data-field="edit-text"]')?.value ?? "";
-    const interruptibility = pressedInterrupt(root, "choose-edit-interrupt");
-    saveChosenStatus(person, message, interruptibility, message.trim().toLowerCase() === "asleep");
-    return;
-  }
-  if (action === "save-now") {
-    const message = target.closest(".panel")?.querySelector<HTMLInputElement>('[data-field="message"]')?.value ?? person.message;
-    savePatch(person.id, { message, followCalendar: false }, { message, followCalendar: false });
-    showBanner("Saved");
-    return;
-  }
-  if (action === "save-next") {
-    const root = target.closest(".panel");
-    const message = root?.querySelector<HTMLInputElement>('[data-field="next-message"]')?.value ?? "";
-    const time = root?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? "";
-    const interruptibility = pressedInterrupt(root, "choose-next-interrupt");
-    saveNextStatus(person, message, interruptibility, time, message.trim().toLowerCase() === "asleep");
     return;
   }
   if (action === "clear-next") {
@@ -1174,6 +1387,18 @@ function onClick(event: MouseEvent): void {
   }
   if (action === "apply-preset") {
     if (!canSetStatus(person)) return;
+    const fromChip = target.dataset.interrupt;
+    const chipMessage = target.dataset.message;
+    if ((fromChip === "available" || fromChip === "busy" || fromChip === "dnd") && typeof chipMessage === "string") {
+      statusEditId = null;
+      const presets = asleepPreset(person, target.dataset.builtin === "asleep");
+      savePatch(
+        person.id,
+        { message: chipMessage, interruptibility: fromChip, followCalendar: false, ...(presets ? { presets } : {}) },
+        { message: chipMessage, interruptibility: fromChip, followCalendar: false, ...(presets ? { presets } : {}) },
+      );
+      return;
+    }
     const preset = person.presets.find((item) => item.id === target.dataset.preset);
     if (!preset) return;
     statusEditId = null;
@@ -1297,12 +1522,16 @@ function onInput(event: Event): void {
       savePatch(personId, { defaultMessage }, undefined, false);
     });
   }
-  if (field === "message") {
-    patchLocal(personId, { message: target.value.slice(0, 140) });
-    debounce(`message:${personId}`, 400, () => {
-      const message = state?.people.find((person) => person.id === personId)?.message ?? "";
-      savePatch(personId, { message }, undefined, false);
-    });
+  if (
+    field === "message" ||
+    field === "next-message" ||
+    field === "next-time" ||
+    field === "edit-text" ||
+    field === "edit-time" ||
+    target.closest("form[data-edit-event]")
+  ) {
+    debounce(`live:${personId}`, 350, () => persistDialogEdits(false));
+    return;
   }
   if (field === "preset-label" || field === "preset-message") {
     const presetId = target.dataset.preset;
@@ -1383,7 +1612,19 @@ function onInput(event: Event): void {
 
 function onChange(event: Event): void {
   const target = event.target;
+  if (target instanceof HTMLSelectElement && target.closest("form[data-edit-event]")) {
+    persistDialogEdits(false);
+    return;
+  }
   if (!(target instanceof HTMLInputElement) || !state) return;
+  if (target.dataset.field === "new-preset-label") {
+    addPresetFromInput(target);
+    return;
+  }
+  if (target.dataset.field === "next-time" || target.dataset.field === "edit-time") {
+    persistDialogEdits(false);
+    return;
+  }
   const personId = target.closest<HTMLElement>("[data-person]")?.dataset.person;
   if (target.dataset.device === "vibrate") {
     savePrefs({ vibrate: target.checked });
@@ -1446,57 +1687,71 @@ function onChange(event: Event): void {
 function onSubmit(event: SubmitEvent): void {
   event.preventDefault();
   const form = event.target;
-  if (!(form instanceof HTMLFormElement) || !state) return;
+  if (!(form instanceof HTMLFormElement)) return;
+  commitEventForm(form, "submit");
+}
+
+function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close"): void {
+  if (!state) return;
   const personId = form.closest<HTMLElement>("[data-person]")?.dataset.person;
   const person = state.people.find((item) => item.id === personId);
   if (!person) return;
   const data = new FormData(form);
   const title = String(data.get("title") || "").replace(/\s+/g, " ").trim().slice(0, 80);
-  const start = String(data.get("start") || "");
-  const end = String(data.get("end") || "");
+  if (!title) return;
   const interruptRaw = String(data.get("interrupt") || "");
   const interruptibility = interruptRaw === "available" || interruptRaw === "busy" || interruptRaw === "dnd" ? interruptRaw : null;
-  if (!title || !/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || end <= start) {
-    showBanner("Add a title and an end time after the start.");
-    return;
-  }
   const existingId = form.dataset.editEvent;
+  const existing = existingId ? person.events.find((item) => item.id === existingId) : undefined;
   let events = nonGoogle(person);
-  if (existingId) {
-    events = events.map((item) =>
-      item.id === existingId
-        ? {
-            ...item,
-            title,
-            startTime: start,
-            endTime: end,
-            interruptibility,
-            source: "manual",
-            date: localYmd(new Date()),
-            allDay: false,
-          }
-        : item,
-    );
-    editingEventId = null;
+  if (existing?.allDay) {
+    if (existing.title === title && (existing.interruptibility ?? null) === interruptibility) return;
+    events = events.map((item) => (item.id === existing.id ? { ...item, title, interruptibility } : item));
   } else {
-    events = [
-      ...events,
-      {
-        id: uid(),
-        title,
-        allDay: false,
-        interruptibility,
-        source: "manual",
-        date: localYmd(new Date()),
-        endDate: null,
-        startTime: start,
-        endTime: end,
-        start: null,
-        end: null,
-      },
-    ];
+    const start = String(data.get("start") || "");
+    const end = String(data.get("end") || "");
+    const timesOk = /^([01]\d|2[0-3]):[0-5]\d$/.test(start) && /^([01]\d|2[0-3]):[0-5]\d$/.test(end) && end > start;
+    if (!timesOk) {
+      if (mode !== "live") showBanner("Add a title and an end time after the start.");
+      return;
+    }
+    if (existing) {
+      if (
+        existing.title === title &&
+        existing.startTime === start &&
+        existing.endTime === end &&
+        (existing.interruptibility ?? null) === interruptibility
+      ) {
+        return;
+      }
+      events = events.map((item) =>
+        item.id === existing.id
+          ? { ...item, title, startTime: start, endTime: end, interruptibility, source: "manual" as const, date: localYmd(new Date()), allDay: false }
+          : item,
+      );
+    } else if (mode === "live") {
+      return;
+    } else {
+      events = [
+        ...events,
+        {
+          id: uid(),
+          title,
+          allDay: false,
+          interruptibility,
+          source: "manual" as const,
+          date: localYmd(new Date()),
+          endDate: null,
+          startTime: start,
+          endTime: end,
+          start: null,
+          end: null,
+        },
+      ];
+    }
   }
-  savePatch(person.id, { events }, { events: mergeGoogle(person, events) });
+  if (mode === "submit" && existingId) editingEventId = null;
+  savePatch(person.id, { events }, { events: mergeGoogle(person, events) }, mode === "submit");
 }
 
 async function saveCalendar(personId: string): Promise<void> {
@@ -1653,7 +1908,7 @@ function noteSnapshot(household: Household, mute: boolean): void {
 
 function showBanner(text: string): void {
   banner = text;
-  render();
+  if (!committing && !rendering) render();
   window.setTimeout(() => {
     if (banner !== text) return;
     banner = null;
@@ -1811,6 +2066,9 @@ async function compressImage(file: File): Promise<string> {
 }
 
 window.addEventListener("pagehide", () => {
+  persistDialogEdits(true);
+  persistPendingCreates();
+  flushDebounce();
   if (!pickerTimer || !pickerPersonId) return;
   const id = pickerPersonId;
   stopPhotoPick();
