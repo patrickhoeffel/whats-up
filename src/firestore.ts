@@ -10,6 +10,7 @@ import type { Background, Household, StoredHousehold, StoredPerson } from "./typ
 import { PERSON_IDS } from "./types.ts";
 
 const META_PATH = "household/meta";
+export const RELEASE_PATH = "household/release";
 const PERSON_BYTES = 900_000;
 
 export function createFirestoreStore(): Store {
@@ -181,7 +182,7 @@ function projectLabelFromEnv(): string {
   return project ? ` project ${project}` : "";
 }
 
-function initFirestore(): Firestore {
+export function initFirestore(): Firestore {
   if (getApps().length === 0) {
     const raw = process.env.FIREBASE_SERVICE_ACCOUNT?.trim();
     if (raw) {

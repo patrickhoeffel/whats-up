@@ -45,6 +45,7 @@ const timers = new Map<string, number>();
 const debounced = new Map<string, () => void>();
 
 type SessionInfo = {
+  version: string;
   oauthConfigured: boolean;
   cloudRun: boolean;
   personId: string | null;
@@ -55,6 +56,7 @@ type SessionInfo = {
 };
 
 let session: SessionInfo = {
+  version: "1.0.0",
   oauthConfigured: false,
   cloudRun: false,
   personId: null,
@@ -478,7 +480,9 @@ function view(): string {
 }
 
 function signInScreen(): string {
-  return `<main class="stage"><div class="board single">
+  return `<main class="stage">
+    <div class="who"><span>Household</span>${versionMark()}</div>
+    <div class="board single">
     <h1 class="solo">Sign in with Google</h1>
     <p class="hint">Use the Google account for your place on this board. An account that is not part of the household cannot open it.</p>
     <a class="btn" href="/api/auth/google/start">Sign in with Google</a>
@@ -487,16 +491,23 @@ function signInScreen(): string {
 }
 
 function closedScreen(): string {
-  return `<main class="stage"><div class="board single">
+  return `<main class="stage">
+    <div class="who"><span>Household</span>${versionMark()}</div>
+    <div class="board single">
     <h1 class="solo">Sign-in is not set up</h1>
     <p class="hint">This server is not configured for Google sign-in, so the board stays hidden.</p>
   </div></main>`;
+}
+
+function versionMark(): string {
+  return `<span class="version">${esc(session.version || "1.0.0")}</span>`;
 }
 
 function identityBar(): string {
   if (!session.oauthConfigured) {
     return `<div class="who">
       <span>Google sign-in is not set up. This browser is ${esc(session.people.find((person) => person.id === session.personId)?.name || "everyone")}.</span>
+      ${versionMark()}
       <span class="who-actions">
         ${session.people.map((person) => `<button type="button" data-action="dev-sign-in" data-person-choice="${esc(person.id)}">${esc(person.name)}</button>`).join("")}
         <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
@@ -507,6 +518,7 @@ function identityBar(): string {
   const name = session.people.find((person) => person.id === session.personId)?.name ?? "Signed in";
   return `<div class="who">
     <span>${esc(name)}${session.email ? ` · ${esc(session.email)}` : ""}</span>
+    ${versionMark()}
     <span class="who-actions">
       <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
       <button type="button" data-action="refresh-board">Refresh</button>

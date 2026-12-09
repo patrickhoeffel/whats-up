@@ -3,6 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { onCloudRun, parseHouseholdAccounts, resolveGoogleAccount } from "./accounts.ts";
+import { appVersion } from "./version.ts";
 import { googleAuthUrl, oauthConfigured } from "./google.ts";
 import { normalizeOrder } from "./order.ts";
 import { backgroundField, defaultDataFile } from "./store.ts";
@@ -59,6 +60,7 @@ export async function handleAuth(
     const signedIn =
       session && stored ? stored.people.find((person) => person.id === session.personId) : undefined;
     sendJson(res, 200, {
+      version: appVersion(),
       oauthConfigured: configured,
       cloudRun,
       personId: reveal ? session?.personId ?? null : null,

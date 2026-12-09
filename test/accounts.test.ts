@@ -82,6 +82,7 @@ describe("household google accounts", () => {
       };
       assert.equal(session.cloudRun, true);
       assert.equal(session.oauthConfigured, false);
+      assert.equal((session as { version?: string }).version, "1.0.0");
       assert.equal(session.personId, null);
       assert.deepEqual(session.people, []);
       const shortcut = await fetch(`${base}/api/auth/dev`, {

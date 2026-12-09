@@ -29,6 +29,7 @@ import {
 import type { DayEvent, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
 import type { Store } from "./store.ts";
+import { appVersion, loadAppVersion } from "./version.ts";
 
 const JSON_LIMIT = 1_200_000;
 const ICS_LIMIT = 2_000_000;
@@ -649,6 +650,7 @@ async function main(): Promise<void> {
     const store = await openStore(import.meta.url);
     app = createHouseholdServer({ publicDir, store });
     await app.store.getPublic();
+    await loadAppVersion();
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);
@@ -659,7 +661,7 @@ async function main(): Promise<void> {
     process.exit(1);
   });
   app.server.listen(port, host, () => {
-    console.log(`Household status at http://${host}:${port}`);
+    console.log(`Household status ${appVersion()} at http://${host}:${port}`);
     console.log(`Shared data: ${app.store.location}`);
     console.log(
       oauthConfigured()

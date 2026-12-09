@@ -71,6 +71,14 @@ select:focus-visible {
 
 .who-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 
+.version {
+  margin-left: auto;
+  color: #d6d3d1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  font-weight: 650;
+}
+
 .who-actions button {
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
