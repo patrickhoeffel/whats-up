@@ -2,10 +2,7 @@ import type { Background } from "./types.ts";
 
 export function sameBackground(a: Background, b: Background): boolean {
   if (a.color.toLowerCase() !== b.color.toLowerCase()) return false;
-  if ((a.image ?? null) !== (b.image ?? null)) return false;
-  if (!a.gradient && !b.gradient) return true;
-  if (!a.gradient || !b.gradient) return false;
-  return a.gradient.from.toLowerCase() === b.gradient.from.toLowerCase() && a.gradient.to.toLowerCase() === b.gradient.to.toLowerCase();
+  return (a.image ?? null) === (b.image ?? null);
 }
 
 /** A dot only when this viewer is covering someone else's different background. */

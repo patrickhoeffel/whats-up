@@ -71,7 +71,7 @@ describe("household api", () => {
       const saved = await fetch(`${base}/api/people/sue`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ background: { color: "#d17d83", image: `data:image/jpeg;base64,${jpeg}`, gradient: null } }),
+        body: JSON.stringify({ background: { color: "#d17d83", image: `data:image/jpeg;base64,${jpeg}` } }),
       });
       assert.equal(saved.status, 200);
       const household = (await saved.json()) as { people: Array<{ id: string; background: { image: string | null } }> };

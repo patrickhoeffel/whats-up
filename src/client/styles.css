@@ -631,6 +631,8 @@ select:focus-visible {
   text-align: center;
 }
 
+.mini-picks.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
 .pick svg { width: 18px; height: 18px; }
 
 .pick[aria-checked="true"],
@@ -756,7 +758,7 @@ select:focus-visible {
   color: #57534e;
 }
 
-.pill.example { background: #fff1c2; color: #8a4b08; }
+.pill.overlap { background: #fff1c2; color: #8a4b08; }
 .pill.calendar { background: #e5f2ea; color: #1f5a40; }
 .pill.now { background: #1c1917; color: #fff; }
 

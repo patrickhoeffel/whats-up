@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeOrder } from "./order.ts";
 import { applyDueNext, revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
-import type { Background, DayEvent, Household, Person, StoredHousehold, StoredPerson } from "./types.ts";
+import type { Background, Block, DayEvent, Household, Person, Routines, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -261,17 +261,16 @@ export function toPublic(data: StoredHousehold): Household {
       name: person.name,
       message: person.message,
       interruptibility: person.interruptibility,
-      followCalendar: person.followCalendar,
+      calendarPriority: person.calendarPriority,
       allowOthersToSetStatus: person.allowOthersToSetStatus,
       showNext: person.showNext,
-        background: {
-          color: person.background.color,
-          image: publicBackgroundImage(person, data.revision),
-          gradient: person.background.gradient,
-        },
+      background: {
+        color: person.background.color,
+        image: publicBackgroundImage(person, data.revision),
+      },
       presets: person.presets.map((preset) => ({ ...preset })),
       events: person.events.map((event) => ({ ...event })),
-      examplesCleared: person.examplesCleared,
+      routines: cloneRoutines(person.routines),
       calendarConnected: person.calendarUrl.length > 0,
       calendarError: person.calendarError,
       calendarLoadedAt: person.calendarLoadedAt,
@@ -310,12 +309,12 @@ function patrick(): StoredPerson {
     name: "Pat",
     message: "At my desk",
     interruptibility: "available",
-    followCalendar: false,
+    calendarPriority: "calendar",
     allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
     ...nextDefaults(),
-    background: { color: "#3ea2b1", image: null, gradient: null },
+    background: { color: "#3ea2b1", image: null },
     presets: [
       preset("patrick-desk", "At my desk", "available"),
       preset("patrick-meeting", "In a meeting", "busy"),
@@ -323,11 +322,8 @@ function patrick(): StoredPerson {
       preset("patrick-out", "Out", "busy"),
       preset("patrick-asleep", "Asleep", "dnd"),
     ],
-    events: [
-      example("patrick-ex-1", "Standup", "09:00", "09:30", "busy"),
-      example("patrick-ex-2", "Lunch", "12:30", "13:15", "available"),
-    ],
-    examplesCleared: false,
+    events: [],
+    routines: { weekday: [], weekend: [] },
     ...blankGoogle(),
     calendarUrl: "",
     calendarError: null,
@@ -342,12 +338,12 @@ function sue(): StoredPerson {
     name: "Sue",
     message: "In the office",
     interruptibility: "busy",
-    followCalendar: false,
+    calendarPriority: "calendar",
     allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
     ...nextDefaults(),
-    background: { color: "#d17d83", image: null, gradient: null },
+    background: { color: "#d17d83", image: null },
     presets: [
       preset("sue-office", "In the office", "busy"),
       preset("sue-deep", "Deep work", "dnd"),
@@ -355,11 +351,8 @@ function sue(): StoredPerson {
       preset("sue-up", "Upstairs", "available"),
       preset("sue-asleep", "Asleep", "dnd"),
     ],
-    events: [
-      example("sue-ex-1", "Client work, door closed", "09:30", "12:00", "dnd"),
-      example("sue-ex-2", "Calls", "15:00", "16:30", "busy"),
-    ],
-    examplesCleared: false,
+    events: [],
+    routines: { weekday: [], weekend: [] },
     ...blankGoogle(),
     calendarUrl: "",
     calendarError: null,
@@ -380,19 +373,19 @@ function placeholder(
     name,
     message,
     interruptibility,
-    followCalendar: false,
+    calendarPriority: "calendar",
     allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
     ...nextDefaults(),
-    background: { color, image: null, gradient: null },
+    background: { color, image: null },
     presets: [
       preset(`${id}-home`, "Home", "available"),
       preset(`${id}-out`, "Out", "busy"),
       preset(`${id}-asleep`, "Asleep", "dnd"),
     ],
     events: [],
-    examplesCleared: false,
+    routines: { weekday: [], weekend: [] },
     ...blankGoogle(),
     calendarUrl: "",
     calendarError: null,
@@ -410,7 +403,7 @@ function statusDefaults(): Pick<
     statusExpiresAt: null,
     defaultMessage: "Open",
     defaultInterruptibility: "available",
-    defaultDurationMinutes: null,
+    defaultDurationMinutes: 60,
   };
 }
 
@@ -443,25 +436,10 @@ function preset(id: string, text: string, interruptibility: StoredPerson["interr
   return { id, text, interruptibility };
 }
 
-function example(
-  id: string,
-  title: string,
-  startTime: string,
-  endTime: string,
-  interruptibility: StoredPerson["interruptibility"],
-): DayEvent {
+function cloneRoutines(routines: Routines): Routines {
   return {
-    id,
-    title,
-    allDay: false,
-    interruptibility,
-    source: "example",
-    date: null,
-    endDate: null,
-    startTime,
-    endTime,
-    start: null,
-    end: null,
+    weekday: routines.weekday.map((block) => ({ ...block })),
+    weekend: routines.weekend.map((block) => ({ ...block })),
   };
 }
 
@@ -535,7 +513,6 @@ function validatePerson(value: unknown): StoredPerson {
   const message = typeof person.message === "string" ? cleanText(person.message, 140) : "";
   const interruptibility = interruptField(person.interruptibility);
   if (!interruptibility) throw new StoreError("Interruptibility is invalid");
-  if (typeof person.followCalendar !== "boolean") throw new StoreError("followCalendar is invalid");
   const allowOthersToSetStatus = person.allowOthersToSetStatus === undefined ? true : person.allowOthersToSetStatus;
   if (typeof allowOthersToSetStatus !== "boolean") throw new StoreError("allowOthersToSetStatus is invalid");
   const showNext = person.showNext === undefined ? true : person.showNext;
@@ -549,12 +526,17 @@ function validatePerson(value: unknown): StoredPerson {
     return parsed;
   });
   if (!Array.isArray(person.events) || person.events.length > 80) throw new StoreError("Day events are invalid");
-  const events = person.events.map((event) => {
+  // Example blocks from older data are dropped. A day now starts empty.
+  const events = person.events.filter(notExample).map((event) => {
     const parsed = eventField(event, true);
     if (!parsed) throw new StoreError("A day event is invalid");
     return parsed;
   });
-  if (typeof person.examplesCleared !== "boolean") throw new StoreError("examplesCleared is invalid");
+  // Records saved before routines existed have none, and no timer meant "keep the status".
+  const legacy = person.routines === undefined;
+  const routines = legacy ? { weekday: [], weekend: [] } : routinesField(person.routines);
+  if (!routines) throw new StoreError("Routines are invalid");
+  const calendarPriority = person.calendarPriority === "blocks" ? "blocks" : "calendar";
   const calendarUrl = typeof person.calendarUrl === "string" ? person.calendarUrl.trim().slice(0, 500) : "";
   const googleEmail = optionalText(person.googleEmail, 120);
   const googleSub = optionalText(person.googleSub, 80);
@@ -580,19 +562,19 @@ function validatePerson(value: unknown): StoredPerson {
   const defaultInterruptibility =
     person.defaultInterruptibility === undefined ? "available" : interruptField(person.defaultInterruptibility);
   if (!defaultInterruptibility) throw new StoreError("Default interruptibility is invalid");
-  const defaultDurationMinutes = durationField(person.defaultDurationMinutes);
+  const defaultDurationMinutes = durationField(person.defaultDurationMinutes) ?? (legacy ? 60 : null);
   return {
     id,
     name,
     message,
     interruptibility,
-    followCalendar: person.followCalendar,
+    calendarPriority,
     allowOthersToSetStatus,
     showNext,
     background,
     presets,
     events,
-    examplesCleared: person.examplesCleared,
+    routines,
     calendarUrl,
     calendarError,
     calendarLoadedAt,
@@ -611,6 +593,44 @@ function validatePerson(value: unknown): StoredPerson {
     googleScopes,
     photosPickerSessionId,
   };
+}
+
+function notExample(event: unknown): boolean {
+  return !event || typeof event !== "object" || (event as { source?: unknown }).source !== "example";
+}
+
+export const MAX_ROUTINE_BLOCKS = 24;
+
+export function blockField(value: unknown): Block | null {
+  if (!value || typeof value !== "object") return null;
+  const block = value as Record<string, unknown>;
+  if (typeof block.id !== "string" || !ID_RE.test(block.id)) return null;
+  const text = cleanText(block.text, 140);
+  const interruptibility = interruptField(block.interruptibility);
+  if (!text || !interruptibility) return null;
+  if (typeof block.startTime !== "string" || !TIME_RE.test(block.startTime)) return null;
+  if (typeof block.endTime !== "string" || !TIME_RE.test(block.endTime)) return null;
+  if (block.startTime === block.endTime) return null;
+  return { id: block.id, text, interruptibility, startTime: block.startTime, endTime: block.endTime };
+}
+
+export function routinesField(value: unknown): Routines | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const list = (raw: unknown): Block[] | null => {
+    if (!Array.isArray(raw) || raw.length > MAX_ROUTINE_BLOCKS) return null;
+    const blocks: Block[] = [];
+    for (const item of raw) {
+      const parsed = blockField(item);
+      if (!parsed || blocks.some((block) => block.id === parsed.id)) return null;
+      blocks.push(parsed);
+    }
+    return blocks;
+  };
+  const weekday = list(record.weekday);
+  const weekend = list(record.weekend);
+  if (!weekday || !weekend) return null;
+  return { weekday, weekend };
 }
 
 function durationField(value: unknown): number | null {
@@ -644,7 +664,7 @@ export function cleanText(value: unknown, max: number): string {
 
 export function backgroundField(value: unknown): Person["background"] | null {
   if (!value || typeof value !== "object") return null;
-  const background = value as { color?: unknown; image?: unknown; gradient?: unknown };
+  const background = value as { color?: unknown; image?: unknown };
   if (typeof background.color !== "string" || !COLOR_RE.test(background.color)) return null;
   let image: string | null = null;
   if (background.image === "stored") image = "stored";
@@ -652,7 +672,7 @@ export function backgroundField(value: unknown): Person["background"] | null {
     if (typeof background.image !== "string" || background.image.length > 500_000 || !IMAGE_RE.test(background.image)) return null;
     image = background.image;
   }
-  return { color: background.color.toLowerCase(), image, gradient: null };
+  return { color: background.color.toLowerCase(), image };
 }
 
 function plannedNext(person: Record<string, unknown>): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt"> {
@@ -712,9 +732,9 @@ export function eventField(value: unknown, allowGoogle: boolean): DayEvent | nul
   if (!value || typeof value !== "object") return null;
   const event = value as Record<string, unknown>;
   if (typeof event.id !== "string" || !ID_RE.test(event.id)) return null;
-  const title = cleanText(event.title, 80);
+  const title = cleanText(event.title, 140);
   if (!title) return null;
-  if (event.source !== "example" && event.source !== "manual" && !(allowGoogle && event.source === "google")) return null;
+  if (event.source !== "manual" && !(allowGoogle && event.source === "google")) return null;
   if (typeof event.allDay !== "boolean") return null;
   const interruptibility = event.interruptibility === null ? null : interruptField(event.interruptibility);
   if (event.interruptibility !== null && !interruptibility) return null;
@@ -727,7 +747,8 @@ export function eventField(value: unknown, allowGoogle: boolean): DayEvent | nul
   if (date === undefined || endDate === undefined || startTime === undefined || endTime === undefined || start === undefined || end === undefined) {
     return null;
   }
-  if (startTime && endTime && endTime <= startTime && !event.allDay) return null;
+  // An end before the start means the block ends the next day.
+  if (startTime && endTime && endTime === startTime && !event.allDay) return null;
   return {
     id: event.id,
     title,

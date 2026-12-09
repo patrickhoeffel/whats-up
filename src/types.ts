@@ -2,17 +2,11 @@ export const INTERRUPT_ORDER = ["available", "busy", "dnd"] as const;
 
 export type Interruptibility = (typeof INTERRUPT_ORDER)[number];
 
-export type EventSource = "example" | "manual" | "google";
-
-export type Gradient = {
-  from: string;
-  to: string;
-};
+export type EventSource = "manual" | "google";
 
 export type Background = {
   color: string;
   image: string | null;
-  gradient: Gradient | null;
 };
 
 export type Preset = {
@@ -22,10 +16,30 @@ export type Preset = {
 };
 
 /**
- * A block on someone's day.
- * Examples are wall-clock samples (startTime/endTime) shown every day and labeled in the UI.
- * Manual blocks are a household member's plan for `date`.
- * Google blocks are instants from a pasted iCal link, or all-day dates.
+ * A block that repeats on every day of its routine.
+ * Times are wall-clock. An end at or before the start means the block ends the next day.
+ */
+export type Block = {
+  id: string;
+  text: string;
+  interruptibility: Interruptibility;
+  startTime: string;
+  endTime: string;
+};
+
+/** One day plan for Monday to Friday and one for Saturday and Sunday. */
+export type Routines = {
+  weekday: Block[];
+  weekend: Block[];
+};
+
+/** Which one shows while a calendar event and one of the person's own blocks overlap. */
+export type CalendarPriority = "calendar" | "blocks";
+
+/**
+ * A one-off block on someone's day.
+ * Manual blocks are a household member's plan for `date` only (startTime/endTime).
+ * Google blocks are instants from that person's calendar, or all-day dates.
  */
 export type DayEvent = {
   id: string;
@@ -46,7 +60,7 @@ export type Person = {
   name: string;
   message: string;
   interruptibility: Interruptibility;
-  followCalendar: boolean;
+  calendarPriority: CalendarPriority;
   /** When false, only this person can change their message and interruptibility. */
   allowOthersToSetStatus: boolean;
   /** When false, this person's bar shows only the current status. Everyone sees this choice. */
@@ -54,18 +68,19 @@ export type Person = {
   background: Background;
   presets: Preset[];
   events: DayEvent[];
-  examplesCleared: boolean;
+  routines: Routines;
   calendarConnected: boolean;
   calendarError: string | null;
   calendarLoadedAt: string | null;
   updatedAt: string | null;
-  /** When the current message and interruptibility were set. */
+  /** When the hand-set message and interruptibility were set. */
   statusSetAt: string | null;
-  /** When a timed status should fall back to the default. Null means it stays. */
+  /** When a hand-set status gives way to the day's blocks. Null means it waits for the next block. */
   statusExpiresAt: string | null;
+  /** Shown in the gaps between blocks. */
   defaultMessage: string;
   defaultInterruptibility: Interruptibility;
-  /** Minutes until the status returns to the default. Null means no automatic revert. */
+  /** Minutes a hand-set status lasts. Null means it lasts until the next block starts. */
   defaultDurationMinutes: number | null;
   /** Planned status shown on the Next half until nextAt. */
   nextMessage: string | null;
