@@ -222,6 +222,10 @@ function applyPatch(person: StoredPerson, body: unknown): void {
     if (typeof patch.allowOthersToSetStatus !== "boolean") throw new HttpError(400, "allowOthersToSetStatus is invalid");
     person.allowOthersToSetStatus = patch.allowOthersToSetStatus;
   }
+  if ("showNext" in patch) {
+    if (typeof patch.showNext !== "boolean") throw new HttpError(400, "showNext is invalid");
+    person.showNext = patch.showNext;
+  }
   if ("background" in patch) {
     const background = backgroundField(patch.background);
     if (!background) throw new HttpError(400, "Background is invalid");

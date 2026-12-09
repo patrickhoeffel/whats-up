@@ -38,6 +38,7 @@ describe("household file", () => {
       first.people.map((person) => person.name),
       ["Pat", "Sue", "Jon", "Sam"],
     );
+    assert.ok(first.people.every((person) => person.showNext));
     assert.equal(first.people[1]?.events.every((event) => event.source === "example"), true);
     assert.equal(JSON.stringify(first).includes("calendarUrl"), false);
     assert.equal(JSON.stringify(first).includes("googleRefreshToken"), false);
@@ -80,5 +81,10 @@ describe("household file", () => {
     assert.equal(sue?.googleEmail, "sue@gmail.com");
     assert.equal(sue?.hasCalendar, true);
     assert.equal(JSON.stringify(pub).includes("refresh-SECRET"), false);
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { people: Array<{ showNext?: boolean }> };
+    delete raw.people[1]?.showNext;
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const keptDefault = await createStore(file).getPublic();
+    assert.equal(keptDefault.people[1]?.showNext, true);
   });
 });

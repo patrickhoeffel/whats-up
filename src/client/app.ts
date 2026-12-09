@@ -467,8 +467,9 @@ function personBar(person: Person): string {
   const since = person.statusSetAt ? formatSince(person.statusSetAt, hour12) : "";
   const dot = overrideShowsDot(person.background, viewerBackgrounds[person.id], session.personId === person.id);
   const nextInk = nextInkOf(painted);
-  const showingSplit = statusEditId !== person.id && !open;
-  return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
+  const showNext = person.showNext !== false;
+  const showingSplit = showNext && statusEditId !== person.id && !open;
+  return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-show-next="${showNext ? "true" : "false"}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
     ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
     <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
     ${
@@ -481,16 +482,20 @@ function personBar(person: Person): string {
               ? othersStatusPanel(person, now)
               : readOnlyPanel(person, now)
           : `<button class="now" type="button" data-action="toggle" aria-label="${esc(person.name)} now: ${esc(message || "No status")}${since ? `, ${since}` : ""}. Show the day">
-            <span class="kicker">Now</span>
+            ${showNext ? `<span class="kicker">Now</span>` : ""}
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
             <p class="message${message ? "" : " empty"}">${esc(message || "Add a status")}</p>
             ${since ? `<p class="when">${esc(since)}</p>` : ""}
           </button>
-          <button class="next" type="button" data-action="toggle" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? next.message : "Nothing scheduled")}${next ? `, ${formatAt(next.at, hour12)}` : ""}">
+          ${
+            showNext
+              ? `<button class="next" type="button" data-action="toggle" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? next.message : "Nothing scheduled")}${next ? `, ${formatAt(next.at, hour12)}` : ""}">
             <span class="kicker">Next</span>
             <p class="message${next ? "" : " empty"}">${esc(next ? next.message : "Nothing scheduled")}</p>
             ${next ? `<p class="when">${esc(formatAt(next.at, hour12))}</p>` : ""}
           </button>`
+              : ""
+          }`
     }
     <button class="status-rail" type="button" data-action="cycle" data-next-ink="${showingSplit ? nextInk : ink}" style="${showingSplit ? nextStyle(painted) : ""}" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
       <span class="glyph">${icon(display.interruptibility)}</span>
@@ -504,6 +509,8 @@ function panelHtml(person: Person, now: Date): string {
   const display = displayedStatus(person, now);
   return `<div class="panel">
     <label class="check"><input data-field="allow-others" type="checkbox" ${person.allowOthersToSetStatus ? "checked" : ""}> <span>Others can set my status</span></label>
+    <label class="check"><input data-field="show-next" type="checkbox" ${person.showNext !== false ? "checked" : ""}> <span>Show Next on my bar</span></label>
+    <p class="hint">The right side shows what comes next. Turn this off to show only the current status. Everyone sees this choice.</p>
     ${
       display.fromCalendar
         ? `<p class="note">The bar is showing “${esc(display.message)}” from the calendar. The saved message is below.</p>`
@@ -1213,6 +1220,10 @@ function onChange(event: Event): void {
   }
   if (target.dataset.field === "allow-others") {
     savePatch(personId, { allowOthersToSetStatus: target.checked }, { allowOthersToSetStatus: target.checked });
+    return;
+  }
+  if (target.dataset.field === "show-next") {
+    savePatch(personId, { showNext: target.checked }, { showNext: target.checked });
     return;
   }
   if (target.dataset.field === "follow") {

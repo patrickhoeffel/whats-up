@@ -56,16 +56,34 @@ describe("who may set a status", () => {
         body: JSON.stringify({ name: "Susan" }),
       });
       assert.equal(renamed.status, 403);
+      const blockedNext = await fetch(`${base}/api/people/sue`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: patrick },
+        body: JSON.stringify({ showNext: false }),
+      });
+      assert.equal(blockedNext.status, 403);
       const own = await fetch(`${base}/api/people/sue`, {
         method: "PATCH",
         headers: { "content-type": "application/json", cookie: sue },
         body: JSON.stringify({ message: "Deep work — door closed", interruptibility: "dnd" }),
       });
       assert.equal(own.status, 200);
-      const body = (await own.json()) as { people: Array<{ id: string; message: string; allowOthersToSetStatus: boolean }> };
+      const body = (await own.json()) as {
+        people: Array<{ id: string; message: string; allowOthersToSetStatus: boolean; showNext: boolean }>;
+      };
       const sueNow = body.people.find((person) => person.id === "sue");
       assert.equal(sueNow?.message, "Deep work — door closed");
       assert.equal(sueNow?.allowOthersToSetStatus, false);
+      assert.equal(sueNow?.showNext, true);
+      const hideNext = await fetch(`${base}/api/people/sue`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: sue },
+        body: JSON.stringify({ showNext: false }),
+      });
+      assert.equal(hideNext.status, 200);
+      const hidden = (await hideNext.json()) as { people: Array<{ id: string; showNext: boolean }> };
+      assert.equal(hidden.people.find((person) => person.id === "sue")?.showNext, false);
+      assert.equal(hidden.people.find((person) => person.id === "patrick")?.showNext, true);
     } finally {
       await new Promise<void>((resolve, reject) => app.server.close((error) => (error ? reject(error) : resolve())));
     }

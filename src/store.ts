@@ -208,6 +208,7 @@ export function toPublic(data: StoredHousehold): Household {
       interruptibility: person.interruptibility,
       followCalendar: person.followCalendar,
       allowOthersToSetStatus: person.allowOthersToSetStatus,
+      showNext: person.showNext,
       background: {
         color: person.background.color,
         image: person.background.image,
@@ -253,6 +254,7 @@ function patrick(): StoredPerson {
     interruptibility: "available",
     followCalendar: false,
     allowOthersToSetStatus: true,
+    showNext: true,
     ...statusDefaults(),
     background: { color: "#3ea2b1", image: null, gradient: null },
     presets: [
@@ -282,6 +284,7 @@ function sue(): StoredPerson {
     interruptibility: "busy",
     followCalendar: false,
     allowOthersToSetStatus: true,
+    showNext: true,
     ...statusDefaults(),
     background: { color: "#d17d83", image: null, gradient: null },
     presets: [
@@ -317,6 +320,7 @@ function placeholder(
     interruptibility,
     followCalendar: false,
     allowOthersToSetStatus: true,
+    showNext: true,
     ...statusDefaults(),
     background: { color, image: null, gradient: null },
     presets: [
@@ -472,6 +476,8 @@ function validatePerson(value: unknown): StoredPerson {
   if (typeof person.followCalendar !== "boolean") throw new StoreError("followCalendar is invalid");
   const allowOthersToSetStatus = person.allowOthersToSetStatus === undefined ? true : person.allowOthersToSetStatus;
   if (typeof allowOthersToSetStatus !== "boolean") throw new StoreError("allowOthersToSetStatus is invalid");
+  const showNext = person.showNext === undefined ? true : person.showNext;
+  if (typeof showNext !== "boolean") throw new StoreError("showNext is invalid");
   const background = backgroundField(person.background);
   if (!background) throw new StoreError("Background is invalid");
   if (!Array.isArray(person.presets) || person.presets.length > 8) throw new StoreError("Presets are invalid");
@@ -520,6 +526,7 @@ function validatePerson(value: unknown): StoredPerson {
     interruptibility,
     followCalendar: person.followCalendar,
     allowOthersToSetStatus,
+    showNext,
     background,
     presets,
     events,

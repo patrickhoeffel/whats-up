@@ -50,6 +50,8 @@ export type Person = {
   followCalendar: boolean;
   /** When false, only this person can change their message and interruptibility. */
   allowOthersToSetStatus: boolean;
+  /** When false, this person's bar shows only the current status. Everyone sees this choice. */
+  showNext: boolean;
   background: Background;
   presets: Preset[];
   events: DayEvent[];

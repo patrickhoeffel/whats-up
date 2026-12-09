@@ -89,6 +89,22 @@ select:focus-visible {
   grid-template-columns: 36px 58px minmax(0, 1fr) minmax(0, 1fr) 74px;
 }
 
+.bar[data-show-next="false"],
+.board.editing .bar[data-show-next="false"] {
+  grid-template-columns: 58px minmax(0, 1fr) 74px;
+}
+
+.board.editing .bar[data-show-next="false"] {
+  grid-template-columns: 36px 58px minmax(0, 1fr) 74px;
+}
+
+.bar[data-show-next="false"] > .panel,
+.bar[data-show-next="false"] > .status-edit { grid-column: auto; }
+
+.bar[data-show-next="false"] .now .message {
+  font-size: clamp(1.35rem, 4vw, 1.85rem);
+}
+
 .drag-handle {
   display: flex;
   flex-direction: column;
