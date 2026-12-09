@@ -277,12 +277,14 @@ export function toPublic(data: StoredHousehold): Household {
       updatedAt: person.updatedAt,
       statusSetAt: person.statusSetAt,
       statusExpiresAt: person.statusExpiresAt,
+      statusEndChosen: person.statusEndChosen,
       defaultMessage: person.defaultMessage,
       defaultInterruptibility: person.defaultInterruptibility,
       defaultDurationMinutes: person.defaultDurationMinutes,
       nextMessage: person.nextMessage,
       nextInterruptibility: person.nextInterruptibility,
       nextAt: person.nextAt,
+      nextEndsAt: person.nextEndsAt,
       googleEmail: person.googleEmail,
       hasCalendar: person.googleScopes.includes("calendar.readonly"),
       hasPhotos: person.googleScopes.includes("photospicker.mediaitems.readonly"),
@@ -393,19 +395,20 @@ function placeholder(
 
 function statusDefaults(): Pick<
   StoredPerson,
-  "statusSetAt" | "statusExpiresAt" | "defaultMessage" | "defaultInterruptibility" | "defaultDurationMinutes"
+  "statusSetAt" | "statusExpiresAt" | "statusEndChosen" | "defaultMessage" | "defaultInterruptibility" | "defaultDurationMinutes"
 > {
   return {
     statusSetAt: null,
     statusExpiresAt: null,
+    statusEndChosen: false,
     defaultMessage: "Open",
     defaultInterruptibility: "available",
     defaultDurationMinutes: 60,
   };
 }
 
-function nextDefaults(): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt"> {
-  return { nextMessage: null, nextInterruptibility: null, nextAt: null };
+function nextDefaults(): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt" | "nextEndsAt"> {
+  return { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null };
 }
 
 function blankGoogle(): Pick<
@@ -575,6 +578,7 @@ function validatePerson(value: unknown): StoredPerson {
     updatedAt,
     statusSetAt,
     statusExpiresAt,
+    statusEndChosen: person.statusEndChosen === true && statusExpiresAt !== null,
     defaultMessage,
     defaultInterruptibility,
     defaultDurationMinutes,
@@ -676,7 +680,7 @@ export function photoName(value: unknown): string | null {
   return cleanText(value.split(/[\\/]/).pop() ?? "", 120) || null;
 }
 
-function plannedNext(person: Record<string, unknown>): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt"> {
+function plannedNext(person: Record<string, unknown>): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt" | "nextEndsAt"> {
   const nextMessage = person.nextMessage === undefined || person.nextMessage === null ? null : cleanText(person.nextMessage, 140);
   if (person.nextMessage !== undefined && person.nextMessage !== null && typeof person.nextMessage !== "string") {
     throw new StoreError("Next status is invalid");
@@ -691,9 +695,11 @@ function plannedNext(person: Record<string, unknown>): Pick<StoredPerson, "nextM
   const nextAt = person.nextAt === undefined ? null : stampField(person.nextAt);
   if (nextAt === undefined) throw new StoreError("Next time is invalid");
   if (!nextMessage || !nextInterruptibility || !nextAt) {
-    return { nextMessage: null, nextInterruptibility: null, nextAt: null };
+    return { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null };
   }
-  return { nextMessage, nextInterruptibility, nextAt };
+  const typedEnd = person.nextEndsAt == null ? null : stampField(person.nextEndsAt);
+  const nextEndsAt = typedEnd && Date.parse(typedEnd) > Date.parse(nextAt) ? typedEnd : null;
+  return { nextMessage, nextInterruptibility, nextAt, nextEndsAt };
 }
 
 /** Older presets stored a button label and a separate status phrase. The button text is the one string. */

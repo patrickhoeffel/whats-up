@@ -49,12 +49,14 @@ function person(overrides: Partial<StatusPerson> = {}): StatusPerson {
     interruptibility: "available",
     statusSetAt: at(8).toISOString(),
     statusExpiresAt: null,
+    statusEndChosen: false,
     defaultMessage: "Open",
     defaultInterruptibility: "available",
     defaultDurationMinutes: 60,
     nextMessage: null,
     nextInterruptibility: null,
     nextAt: null,
+    nextEndsAt: null,
     events: [],
     routines: { weekday: [], weekend: [] },
     calendarPriority: "calendar",
@@ -275,6 +277,31 @@ describe("a status set by hand", () => {
     assert.equal(later.message, "Asleep");
     assert.equal(later.source, "status");
     assert.equal(displayedStatus(planned, at(23, 45)).message, "Open");
+  });
+
+  it("holds over blocks until a typed end", () => {
+    const working = { weekday: [block("w", "Working", "09:00", "19:00"), block("d", "Dinner", "18:30", "19:30", "available")], weekend: [] };
+    const typed = person({ ...handSet("On a call", at(17, 50), at(19)), statusEndChosen: true, routines: working });
+    assert.equal(displayedStatus(typed, at(18, 40)).message, "On a call");
+    const next = upcomingChange(typed, now);
+    assert.equal(next?.message, "Dinner");
+    assert.equal(next?.at.getTime(), at(19).getTime());
+    assert.equal(displayedStatus(typed, at(19, 5)).message, "Dinner");
+    // The same end from the timer gives way to the block.
+    assert.equal(displayedStatus({ ...typed, statusEndChosen: false }, at(18, 40)).message, "Dinner");
+  });
+
+  it("holds a planned Next over blocks until its typed end", () => {
+    const planned = person({
+      routines: { weekday: [block("d", "Dinner", "17:15", "19:00", "available")], weekend: [] },
+      nextMessage: "Delectable",
+      nextInterruptibility: "busy",
+      nextAt: at(17).toISOString(),
+      nextEndsAt: at(17, 30).toISOString(),
+    });
+    assert.equal(displayedStatus(planned, at(17, 20)).message, "Delectable");
+    assert.equal(displayedStatus(planned, at(17, 35)).message, "Dinner");
+    assert.equal(upcomingChange(planned, at(17, 10))?.at.getTime(), at(17, 30).getTime());
   });
 
   it("has nothing next on an empty day", () => {

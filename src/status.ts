@@ -11,6 +11,7 @@ export function revertExpiredStatuses(people: StoredPerson[], now: Date): boolea
     person.interruptibility = person.defaultInterruptibility;
     person.statusSetAt = new Date(expiry).toISOString();
     person.statusExpiresAt = null;
+    person.statusEndChosen = false;
     changed = true;
   }
   return changed;
@@ -41,11 +42,19 @@ export function applyDueNext(people: StoredPerson[], now: Date): boolean {
     person.message = person.nextMessage;
     person.interruptibility = person.nextInterruptibility ?? person.interruptibility;
     person.statusSetAt = new Date(at).toISOString();
-    person.statusExpiresAt =
-      person.defaultDurationMinutes == null ? null : new Date(at + person.defaultDurationMinutes * 60_000).toISOString();
+    const typedEnd = person.nextEndsAt ? Date.parse(person.nextEndsAt) : Number.NaN;
+    if (Number.isFinite(typedEnd) && typedEnd > at) {
+      person.statusExpiresAt = new Date(typedEnd).toISOString();
+      person.statusEndChosen = true;
+    } else {
+      person.statusExpiresAt =
+        person.defaultDurationMinutes == null ? null : new Date(at + person.defaultDurationMinutes * 60_000).toISOString();
+      person.statusEndChosen = false;
+    }
     person.nextMessage = null;
     person.nextInterruptibility = null;
     person.nextAt = null;
+    person.nextEndsAt = null;
     changed = true;
   }
   return changed;
@@ -69,6 +78,7 @@ export function normalizeStatusText(value: string): string {
  */
 export function noteStatusChange(person: StoredPerson, now: Date): void {
   person.statusSetAt = now.toISOString();
+  person.statusEndChosen = false;
   const minutes = person.defaultDurationMinutes;
   if (minutes == null || minutes <= 0) {
     person.statusExpiresAt = null;

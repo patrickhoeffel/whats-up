@@ -71,6 +71,27 @@ describe("status time and default", () => {
     assert.equal(waiting.nextMessage, "Out");
   });
 
+  it("carries a typed end from Next onto the status it becomes", () => {
+    const due = {
+      message: "On a call",
+      interruptibility: "busy",
+      defaultMessage: "Open",
+      defaultInterruptibility: "available",
+      defaultDurationMinutes: 60,
+      statusSetAt: "2026-12-08T18:00:00.000Z",
+      statusExpiresAt: null,
+      statusEndChosen: false,
+      nextMessage: "Delectable",
+      nextInterruptibility: "busy",
+      nextAt: "2026-12-08T22:00:00.000Z",
+      nextEndsAt: "2026-12-08T22:30:00.000Z",
+    } as StoredPerson;
+    assert.equal(applyDueNext([due], new Date("2026-12-08T22:05:00.000Z")), true);
+    assert.equal(due.statusExpiresAt, "2026-12-08T22:30:00.000Z");
+    assert.equal(due.statusEndChosen, true);
+    assert.equal(due.nextEndsAt, null);
+  });
+
   it("stamps every starter status, and fills a missing stamp the next time the board is read", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "household-stamp-"));
     const file = path.join(dir, "household.json");
@@ -174,6 +195,28 @@ describe("status time and default", () => {
       assert.equal(retimed?.statusSetAt, chosen);
       assert.equal(snapQuarter(new Date("2026-12-08T11:07:00.000Z")).toISOString(), chosen);
       assert.equal(snapQuarter(new Date("2026-12-08T11:53:00.000Z")).toISOString(), "2026-12-08T12:00:00.000Z");
+
+      type Ends = { people: Array<{ id: string; statusExpiresAt: string | null; statusEndChosen: boolean; nextEndsAt: string | null }> };
+      const patch = (body: unknown) =>
+        fetch(`${base}/api/people/patrick`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const ended = await patch({ message: "In a meeting", interruptibility: "busy", statusSetAt: chosen, statusEndsAt: "2026-12-08T13:08:00.000Z" });
+      const endedPat = ((await ended.json()) as Ends).people.find((person) => person.id === "patrick");
+      assert.equal(endedPat?.statusExpiresAt, "2026-12-08T13:15:00.000Z");
+      assert.equal(endedPat?.statusEndChosen, true);
+      assert.equal((await patch({ statusEndsAt: "2026-12-08T10:00:00.000Z" })).status, 400);
+      const reset = await patch({ message: "Heads down", interruptibility: "dnd" });
+      assert.equal(((await reset.json()) as Ends).people.find((person) => person.id === "patrick")?.statusEndChosen, false);
+      const planned = await patch({
+        nextMessage: "Delectable",
+        nextInterruptibility: "busy",
+        nextAt: "2099-01-01T17:00:00.000Z",
+        nextEndsAt: "2099-01-01T17:30:00.000Z",
+      });
+      assert.equal(((await planned.json()) as Ends).people.find((person) => person.id === "patrick")?.nextEndsAt, "2099-01-01T17:30:00.000Z");
+      assert.equal(
+        (await patch({ nextMessage: "Delectable", nextInterruptibility: "busy", nextAt: "2099-01-01T17:00:00.000Z", nextEndsAt: "2099-01-01T16:00:00.000Z" })).status,
+        400,
+      );
     } finally {
       await new Promise<void>((resolve, reject) => app.server.close((error) => (error ? reject(error) : resolve())));
       fs.rmSync(dir, { recursive: true, force: true });

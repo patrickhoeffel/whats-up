@@ -71,6 +71,58 @@ select:focus-visible {
 
 .who-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 
+.clock-wrap { position: relative; margin-left: auto; }
+
+.clock-tip {
+  display: none;
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #fafaf9;
+  color: #1c1917;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+
+.clock-wrap.open .clock-tip { display: block; }
+
+@media (hover: hover) {
+  .clock-wrap:hover .clock-tip { display: block; }
+}
+
+.clock {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: #fafaf9;
+  font-size: clamp(1.75rem, 5vw, 2.5rem);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.who-pick select {
+  margin-left: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  padding: 2px 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.who-pick select option { color: #1c1917; }
+
 .app-mark {
   width: 28px;
   height: 28px;
@@ -538,6 +590,12 @@ select:focus-visible {
 .status-col .btn.ghost,
 .status-edit .btn.ghost { width: 100%; }
 
+/* On a phone, Next goes under Now instead of beside it. */
+@media (max-width: 600px) {
+  .status-pair { grid-template-columns: minmax(0, 1fr); row-gap: 18px; }
+  .status-col { display: flex; flex-direction: column; align-items: stretch; gap: 8px; grid-row: auto; }
+}
+
 @media (max-width: 520px) {
   .status-col .picks,
   .status-fields .picks { grid-template-columns: 1fr; }
@@ -722,18 +780,90 @@ select:focus-visible {
 
 .warn { margin: 8px 0 0; color: #9f1239; font-size: 13px; }
 
-.agenda { list-style: none; margin: 8px 0 0; padding: 0; }
+/* My Day as a table: time, block, availability, edit. The same columns on a phone, just tighter. */
+.agenda { margin: 8px 0 0; }
 
-.slot { padding: 10px 0; border-top: 1px solid var(--line); }
+.agenda-row {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) 4.5rem;
+  column-gap: 10px;
+  align-items: center;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--line);
+}
 
-.slot.open .what { color: #78716c; font-weight: 600; }
+.agenda.editable .agenda-row { grid-template-columns: 4.5rem minmax(0, 1fr) 4.5rem 3.5rem; }
+
+.agenda-head {
+  padding-block: 4px;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.agenda-head span:nth-child(3) { text-align: center; }
 
 /* Times in the day list only. The bar's times follow the bar's ink. */
-.slot .when {
+.agenda-row .when {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
   color: #44403c;
   font-size: 13px;
-  font-variant-numeric: tabular-nums;
   font-weight: 650;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  opacity: 1;
+  text-shadow: none;
+}
+
+.agenda-row .until { color: #78716c; font-weight: 600; }
+
+.what-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
+
+.agenda-row .what { margin: 0; font-size: 15px; line-height: 1.25; overflow-wrap: anywhere; }
+
+.agenda-row .pills { justify-content: flex-start; }
+
+.avail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: #44403c;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.avail svg { width: 18px; height: 18px; }
+
+.agenda-row.open .what,
+.agenda-row.open .avail { color: #78716c; font-weight: 600; }
+
+.agenda-row.is-now {
+  background: color-mix(in srgb, var(--accent, #3ea2b1) 14%, #fff);
+  border-radius: 8px;
+}
+
+.act { justify-self: end; }
+
+.agenda .act .btn { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+
+.agenda-row.editing { display: block; padding-block: 10px; }
+
+/* On a phone the availability moves under the block's name, so the name keeps its room. */
+@media (max-width: 600px) {
+  .agenda-row { grid-template-columns: 3.75rem minmax(0, 1fr); column-gap: 8px; }
+  .agenda.editable .agenda-row { grid-template-columns: 3.75rem minmax(0, 1fr) 3rem; }
+  .agenda-row .when { grid-row: 1 / span 2; align-self: start; }
+  .agenda-row .what-cell { grid-column: 2; grid-row: 1; }
+  .agenda-row .avail { grid-column: 2; grid-row: 2; flex-direction: row; justify-self: start; gap: 4px; margin-top: 3px; }
+  .agenda-row .avail svg { width: 14px; height: 14px; }
+  .agenda-row .act { grid-column: 3; grid-row: 1 / span 2; }
+  .agenda-head span:nth-child(3) { display: none; }
 }
 
 .what { margin: 4px 0 0; font-size: 16px; font-weight: 650; }
@@ -758,7 +888,7 @@ select:focus-visible {
 
 /* A group of buttons, left-aligned and wrapping on narrow screens. */
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.slot .actions .btn, .row-head .btn, .preset-card .btn { min-height: 36px; padding: 6px 12px; font-size: 14px; }
+.agenda .actions .btn, .row-head .btn, .preset-card .btn { min-height: 36px; padding: 6px 12px; font-size: 14px; }
 
 .add-form .btn { margin-top: 8px; }
 
