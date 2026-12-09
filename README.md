@@ -137,7 +137,7 @@ Press and hold **your own** bar to set your status. After a short hold, that bar
 
 **Edit order** is separate. Tap it, then drag a handle. **Done** leaves that mode. A drag outside Edit order does not reorder the bars, so it does not fight the press-and-hold.
 
-Each person has **Others can set my status** on their own bar. If that is off, another person cannot change their message, interruptibility, or presets-as-status. They can still look at the day. The person can always change their own status. The switch itself is only theirs. On a browser that has not chosen who it is, the board can still edit status. Once this browser is a specific person, or you are signed in with Google, the switch applies.
+Only you can change your own status and day. Tapping someone else's bar shows what they are doing now and their blocks for today, with no way to edit them; the only thing you can change there is how their background looks on your own board. A browser that has not chosen who it is (local development without Google sign-in) can still set anyone's status.
 
 The order is yours, not the household's. On a browser without Google sign-in it is saved on that device (`localStorage` key `whatsup-viewer-order-v1`, under `device`). After you sign in with Google, the same book keeps an entry for that account, and the server stores it under your Google account id in `viewerOrders`. Other people still see their own order. A reorder does not change the shared status revision.
 

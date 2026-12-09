@@ -101,7 +101,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
 
   if (personMatch && method === "PATCH") {
     const body = await readJson(req);
-    await assertPatchAllowed(store, req, personMatch[1] ?? "", body);
+    // Each person's status and day are theirs alone. Others can look, not change.
+    assertEditor(req, personMatch[1] ?? "");
     await storeSharedPhoto(store, personMatch[1] ?? "", body);
     const household = await store.update((data) => {
       const person = mustPerson(data, personMatch[1] ?? "");
@@ -248,10 +249,6 @@ function applyPatch(person: StoredPerson, body: unknown): void {
     if (!routines) throw new HttpError(400, "A block needs words, a start, and an end that differs from the start.");
     person.routines = routines;
   }
-  if ("allowOthersToSetStatus" in patch) {
-    if (typeof patch.allowOthersToSetStatus !== "boolean") throw new HttpError(400, "allowOthersToSetStatus is invalid");
-    person.allowOthersToSetStatus = patch.allowOthersToSetStatus;
-  }
   if ("showNext" in patch) {
     if (typeof patch.showNext !== "boolean") throw new HttpError(400, "showNext is invalid");
     person.showNext = patch.showNext;
@@ -335,27 +332,6 @@ function assertEditor(req: http.IncomingMessage, personId: string): void {
   }
 }
 
-const STATUS_FIELDS = new Set(["message", "interruptibility"]);
-
-function viewerId(req: http.IncomingMessage): string | null {
-  const session = readSession(req);
-  if (!session) return null;
-  if (oauthConfigured()) return session.mode === "google" ? session.personId : null;
-  return session.mode === "dev" ? session.personId : null;
-}
-
-async function assertPatchAllowed(store: Store, req: http.IncomingMessage, personId: string, body: unknown): Promise<void> {
-  if (onCloudRun() && !oauthConfigured()) throw new HttpError(401, "Sign in with Google.");
-  if (oauthConfigured() && !readSession(req)) throw new HttpError(401, "Sign in with Google.");
-  const viewer = viewerId(req);
-  if (!viewer || viewer === personId) return;
-  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Expected an object");
-  const fields = Object.keys(body as Record<string, unknown>);
-  const statusOnly = fields.length > 0 && fields.every((field) => STATUS_FIELDS.has(field));
-  if (!statusOnly) throw new HttpError(403, "Only this person can change that.");
-  const person = (await store.readStored()).people.find((item) => item.id === personId);
-  if (!person?.allowOthersToSetStatus) throw new HttpError(403, "This person doesn't allow others to set their status.");
-}
 
 function clearGoogle(person: StoredPerson): void {
   person.googleSub = null;
