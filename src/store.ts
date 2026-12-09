@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeOrder } from "./order.ts";
-import { revertExpiredStatuses } from "./status.ts";
-import type { DayEvent, Household, Person, StoredHousehold, StoredPerson } from "./types.ts";
+import { revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
+import type { Background, DayEvent, Household, Person, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -30,6 +30,9 @@ export type Store = {
   update(mutator: (data: StoredHousehold) => void): Promise<Household>;
   getViewerOrder(accountKey: string): Promise<string[] | null>;
   setViewerOrder(accountKey: string, order: readonly string[]): Promise<string[]>;
+  /** Null when this account has never saved an override. An empty map means they cleared them. */
+  getViewerBackgrounds(accountKey: string): Promise<Record<string, Background> | null>;
+  setViewerBackground(accountKey: string, personId: string, background: Background | null): Promise<Record<string, Background>>;
 };
 
 /**
@@ -93,7 +96,10 @@ export function createStore(file: string): Store {
 
   const current = (): StoredHousehold => {
     const data = load();
-    if (revertExpiredStatuses(data.people, new Date())) {
+    const now = new Date();
+    const expired = revertExpiredStatuses(data.people, now);
+    const stamped = stampMissingStatusTimes(data.people, now);
+    if (expired || stamped) {
       data.revision += 1;
       cache = data;
       writeDisk(file, data);
@@ -148,7 +154,48 @@ export function createStore(file: string): Store {
       );
       return run;
     },
+    async getViewerBackgrounds(accountKey) {
+      return enqueue(() => {
+        const saved = current().viewerBackgrounds[accountKey];
+        return saved ? structuredClone(saved) : null;
+      });
+    },
+    setViewerBackground(accountKey, personId, background) {
+      const run = chain.then(() => {
+        const data = structuredClone(current());
+        data.viewerBackgrounds = {
+          ...data.viewerBackgrounds,
+          [accountKey]: nextViewerBackgrounds(data.viewerBackgrounds[accountKey], personId, background),
+        };
+        const validated = validateStored(data);
+        cache = validated;
+        writeDisk(file, validated);
+        return structuredClone(validated.viewerBackgrounds[accountKey] ?? {});
+      });
+      chain = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
+    },
   };
+}
+
+function nextViewerBackgrounds(
+  current: Record<string, Background> | undefined,
+  personId: string,
+  background: Background | null,
+): Record<string, Background> {
+  if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) throw new StoreError("Unknown person");
+  const next = { ...(current ?? {}) };
+  if (background === null) {
+    delete next[personId];
+    return next;
+  }
+  const parsed = backgroundField(background);
+  if (!parsed) throw new StoreError("Background is invalid");
+  next[personId] = parsed;
+  return next;
 }
 
 export function toPublic(data: StoredHousehold): Household {
@@ -185,12 +232,16 @@ export function toPublic(data: StoredHousehold): Household {
   };
 }
 
-export function defaultHousehold(): StoredHousehold {
+export function defaultHousehold(now = new Date()): StoredHousehold {
+  const stamp = now.toISOString();
+  const people = [patrick(), sue(), placeholder("person-3", "Jon", "#41a777", "Home", "available"), placeholder("person-4", "Sam", "#d29d22", "Out", "busy")];
+  for (const person of people) person.statusSetAt = stamp;
   return {
     version: 1,
     revision: 1,
-    people: [patrick(), sue(), placeholder("person-3", "Jon", "#41a777", "Home", "available"), placeholder("person-4", "Sam", "#d29d22", "Out", "busy")],
+    people,
     viewerOrders: {},
+    viewerBackgrounds: {},
   };
 }
 
@@ -370,14 +421,39 @@ export function validateStored(data: unknown): StoredHousehold {
   for (const id of PERSON_IDS) {
     if (!ids.includes(id)) throw new StoreError(`Household file is missing ${id}`);
   }
-  return { version: 1, revision: record.revision, people, viewerOrders: validateViewerOrders(record.viewerOrders) };
+  return {
+    version: 1,
+    revision: record.revision,
+    people,
+    viewerOrders: validateViewerOrders(record.viewerOrders),
+    viewerBackgrounds: validateViewerBackgrounds(record.viewerBackgrounds),
+  };
+}
+
+const ACCOUNT_KEY_RE = /^[A-Za-z0-9._:-]{1,80}$/;
+
+export function validateViewerBackgrounds(value: unknown): Record<string, Record<string, Background>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const saved: Record<string, Record<string, Background>> = {};
+  for (const [account, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (!ACCOUNT_KEY_RE.test(account) || !raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const backgrounds: Record<string, Background> = {};
+    for (const [personId, background] of Object.entries(raw as Record<string, unknown>)) {
+      if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) continue;
+      const parsed = backgroundField(background);
+      if (!parsed) continue;
+      backgrounds[personId] = parsed;
+    }
+    saved[account] = backgrounds;
+  }
+  return saved;
 }
 
 function validateViewerOrders(value: unknown): Record<string, string[]> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const orders: Record<string, string[]> = {};
   for (const [key, order] of Object.entries(value as Record<string, unknown>)) {
-    if (!/^[A-Za-z0-9._:-]{1,80}$/.test(key) || !Array.isArray(order)) continue;
+    if (!ACCOUNT_KEY_RE.test(key) || !Array.isArray(order)) continue;
     orders[key] = normalizeOrder(order.filter((id): id is string => typeof id === "string"));
   }
   return orders;

@@ -90,6 +90,11 @@ export type StoredHousehold = {
   people: StoredPerson[];
   /** Bar order for each Google account (sub). Not the order other people see. */
   viewerOrders: Record<string, string[]>;
+  /**
+   * Backgrounds a Google account wants to see instead of what that person chose.
+   * Keyed by Google sub, then person id. Not part of the shared household.
+   */
+  viewerBackgrounds: Record<string, Record<string, Background>>;
 };
 
 export type Household = {

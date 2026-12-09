@@ -1,12 +1,12 @@
 import { normalizeOrder } from "./order.ts";
-import { revertExpiredStatuses } from "./status.ts";
+import { revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
 import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin/app";
 import type { ServiceAccount } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import type { Firestore } from "firebase-admin/firestore";
-import { defaultHousehold, StoreError, toPublic, validateStored } from "./store.ts";
+import { backgroundField, defaultHousehold, StoreError, toPublic, validateStored, validateViewerBackgrounds } from "./store.ts";
 import type { Store } from "./store.ts";
-import type { Household, StoredHousehold, StoredPerson } from "./types.ts";
+import type { Background, Household, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
 
 const META_PATH = "household/meta";
@@ -51,7 +51,10 @@ export function createFirestoreStore(): Store {
       people: snaps.map((snap) => snap.data()),
       viewerOrders: meta.get("viewerOrders") ?? {},
     });
-    if (revertExpiredStatuses(data.people, new Date())) {
+    const now = new Date();
+    const expired = revertExpiredStatuses(data.people, now);
+    const stamped = stampMissingStatusTimes(data.people, now);
+    if (expired || stamped) {
       data.revision += 1;
       const batch = firestore.batch();
       batch.set(firestore.doc(META_PATH), { version: 1, revision: data.revision, viewerOrders: data.viewerOrders });
@@ -86,7 +89,9 @@ export function createFirestoreStore(): Store {
           viewerOrders: meta.get("viewerOrders") ?? {},
         });
         const draft = structuredClone(data);
-        revertExpiredStatuses(draft.people, new Date());
+        const now = new Date();
+        revertExpiredStatuses(draft.people, now);
+        stampMissingStatusTimes(draft.people, now);
         mutator(draft);
         draft.revision += 1;
         const validated = validateStored(draft);
@@ -117,7 +122,39 @@ export function createFirestoreStore(): Store {
       });
       return saved;
     },
+    async getViewerBackgrounds(accountKey) {
+      await ensureSeeded();
+      const snap = await database().doc(viewerBackgroundPath(accountKey)).get();
+      if (!snap.exists) return null;
+      return validateViewerBackgrounds({ [accountKey]: snap.get("backgrounds") })[accountKey] ?? {};
+    },
+    async setViewerBackground(accountKey, personId, background) {
+      if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) throw new StoreError("Unknown person");
+      const parsed = background === null ? null : backgroundField(background);
+      if (background !== null && !parsed) throw new StoreError("Background is invalid");
+      await ensureSeeded();
+      const ref = database().doc(viewerBackgroundPath(accountKey));
+      let saved: Record<string, Background> = {};
+      await database().runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const current = snap.exists ? validateViewerBackgrounds({ [accountKey]: snap.get("backgrounds") })[accountKey] ?? {} : {};
+        const next = { ...current };
+        if (parsed === null) delete next[personId];
+        else next[personId] = parsed;
+        const payload = { backgrounds: next };
+        if (Buffer.byteLength(JSON.stringify(payload)) > PERSON_BYTES) {
+          throw new StoreError("That update is too large for Firestore. Use a smaller photo.");
+        }
+        tx.set(ref, payload);
+        saved = next;
+      });
+      return saved;
+    },
   };
+}
+
+function viewerBackgroundPath(accountKey: string): string {
+  return `viewerBackgrounds/${accountKey}`;
 }
 
 function personDocument(person: StoredPerson): StoredPerson {

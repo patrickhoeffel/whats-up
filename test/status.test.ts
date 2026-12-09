@@ -9,6 +9,32 @@ import { revertExpiredStatuses } from "../src/status.ts";
 import type { StoredPerson } from "../src/types.ts";
 
 describe("status time and default", () => {
+  it("stamps every starter status, and fills a missing stamp the next time the board is read", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "household-stamp-"));
+    const file = path.join(dir, "household.json");
+    const seeded = await createStore(file).getPublic();
+    const stamps = seeded.people.map((person) => person.statusSetAt);
+    assert.equal(stamps.length, 4);
+    assert.ok(stamps.every((stamp) => typeof stamp === "string" && !Number.isNaN(Date.parse(stamp ?? ""))));
+    assert.equal(new Set(stamps).size, 1);
+
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as {
+      people: Array<{ statusSetAt: string | null; updatedAt: string | null }>;
+    };
+    raw.people[1].statusSetAt = null;
+    raw.people[1].updatedAt = "2026-06-01T15:00:00.000Z";
+    raw.people[2].statusSetAt = null;
+    raw.people[2].updatedAt = null;
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const reopened = createStore(file);
+    const filled = await reopened.getPublic();
+    assert.equal(filled.people[1]?.statusSetAt, "2026-06-01T15:00:00.000Z");
+    assert.ok(filled.people[2]?.statusSetAt);
+    const again = await reopened.getPublic();
+    assert.equal(again.people[2]?.statusSetAt, filled.people[2]?.statusSetAt);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("reverts an expired status to that person's default", () => {
     const person = {
       message: "In a meeting",

@@ -4,7 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { googleAuthUrl, oauthConfigured } from "./google.ts";
 import { normalizeOrder } from "./order.ts";
-import { defaultDataFile } from "./store.ts";
+import { backgroundField, defaultDataFile } from "./store.ts";
 import type { Store } from "./store.ts";
 import { PERSON_IDS } from "./types.ts";
 
@@ -91,6 +91,45 @@ export async function handleAuth(
       normalizeOrder(raw.filter((id): id is string => typeof id === "string")),
     );
     sendJson(res, 200, { order, saved: true });
+    return true;
+  }
+
+  if (url.pathname === "/api/me/backgrounds" && (method === "GET" || method === "PUT")) {
+    const session = readSession(req);
+    const stored = await store.readStored();
+    const signedIn = session ? stored.people.find((person) => person.id === session.personId) : undefined;
+    const accountKey = session?.mode === "google" ? signedIn?.googleSub ?? null : null;
+    if (!accountKey) {
+      sendJson(res, 200, { backgrounds: null, saved: false });
+      return true;
+    }
+    if (method === "GET") {
+      sendJson(res, 200, { backgrounds: await store.getViewerBackgrounds(accountKey) });
+      return true;
+    }
+    const body = await readJson(req);
+    const record = body && typeof body === "object" ? (body as { personId?: unknown; background?: unknown }) : {};
+    const personId = typeof record.personId === "string" ? record.personId : "";
+    if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) {
+      sendJson(res, 400, { error: "Pick one of the four people." });
+      return true;
+    }
+    if (record.background !== null && record.background !== undefined) {
+      const parsed = backgroundField(record.background);
+      if (!parsed) {
+        sendJson(res, 400, { error: "Background is invalid." });
+        return true;
+      }
+      const backgrounds = await store.setViewerBackground(accountKey, personId, parsed);
+      sendJson(res, 200, { backgrounds, saved: true });
+      return true;
+    }
+    if (record.background === null) {
+      const backgrounds = await store.setViewerBackground(accountKey, personId, null);
+      sendJson(res, 200, { backgrounds, saved: true });
+      return true;
+    }
+    sendJson(res, 400, { error: "Background is invalid." });
     return true;
   }
 

@@ -4,7 +4,7 @@ A project to let others know whether or not I am available.
 
 A portrait phone board for four people. Each bar shows a name down the left edge, a background that person chose, what they are up to, and an icon for whether they can be interrupted. Tap a bar to see that person's day. Presets apply a message and an icon in one tap, and each person can edit their own.
 
-The bars start labeled Pat, Sue, Jon, and Sam. Patrick and Sue are the first two. Jon and Sam are the default side labels for the other two, and each person can change the name on their own bar.
+The bars start labeled Pat, Sue, Jon, and Sam. Patrick and Sue are the first two. Jon and Sam are the default side labels for the other two, and each person can change the name on their own bar. Those four people, their starter messages, and their starter backgrounds are created in code by `defaultHousehold()` in `src/store.ts` the first time a household file or Firestore database is empty. There is no separate config file. An existing household is not rewritten when those defaults change.
 
 ## Run
 
@@ -34,7 +34,7 @@ Phones share one household record: names, a background (solid color, gradient, o
 
 Pat and Sue start with sample day blocks. The UI labels them Example. They are not from a calendar, and they do not change anyone's status.
 
-The time on a bar is when the current message or interruptibility was set, date and time together. Changing a name or background does not move it. Each person can set a default status and a duration in minutes. When that time has passed, the next time the board is opened or refreshed, the status returns to their default. There is no timer running in the background.
+The time on a bar is when the current message or interruptibility was set, date and time together, for every person. Changing a name or background does not move it. A brand-new household stamps the starter statuses at the moment they are created. An older record that never stored a time gets one the next time the board is read: the last time that person's record was saved, or the time of that read if nothing earlier was stored. Each person can set a default status and a duration in minutes. When that time has passed, the next time the board is opened or refreshed, the status returns to their default. There is no timer running in the background.
 
 ### Local development
 
@@ -105,6 +105,8 @@ Press and hold **your own** bar to set your status. After a short hold, that bar
 Each person has **Others can set my status** on their own bar. If that is off, another person cannot change their message, interruptibility, or presets-as-status. They can still look at the day. The person can always change their own status. The switch itself is only theirs. On a browser that has not chosen who it is, the board can still edit status. Once this browser is a specific person, or you are signed in with Google, the switch applies.
 
 The order is yours, not the household's. On a browser without Google sign-in it is saved on that device (`localStorage` key `whatsup-viewer-order-v1`, under `device`). After you sign in with Google, the same book keeps an entry for that account, and the server stores it under your Google account id in `viewerOrders`. Other people still see their own order. A reorder does not change the shared status revision.
+
+Open someone else's bar to change how their background looks on your board only. The choices are the same solid colors, custom color, gradient, and photo. **Use their background** clears that and shows what they chose. Their saved background does not change, and other people do not see your override unless they set their own. On this browser without Google it is saved per person (`localStorage` key `whatsup-viewer-backgrounds-v1`). With Google it is also stored for that account. A small dot after their name means your override is different from the background they chose.
 
 ## Cloud Run
 

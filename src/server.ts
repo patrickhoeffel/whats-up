@@ -144,7 +144,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   const photosMatch = /^\/api\/people\/([a-z0-9-]+)\/photos\/picker$/.exec(url.pathname);
   if (photosMatch && (method === "POST" || method === "GET" || method === "DELETE")) {
     assertEditor(req, photosMatch[1] ?? "");
-    sendJson(res, 200, await handlePhotoPicker(store, photosMatch[1] ?? "", method));
+    sendJson(res, 200, await handlePhotoPicker(store, photosMatch[1] ?? "", method, url.searchParams.get("apply") === "return"));
     return;
   }
 
@@ -328,7 +328,7 @@ async function googleAccessToken(store: Store, personId: string): Promise<string
   return refreshed.accessToken;
 }
 
-async function handlePhotoPicker(store: Store, id: string, method: string) {
+async function handlePhotoPicker(store: Store, id: string, method: string, returnImage = false) {
   if (!oauthConfigured()) throw new HttpError(400, "Google sign-in is not configured, so Google Photos is unavailable.");
   const person = (await store.readStored()).people.find((item) => item.id === id);
   if (!person) throw new HttpError(404, "No such person");
@@ -364,6 +364,12 @@ async function handlePhotoPicker(store: Store, id: string, method: string) {
     return { done: true, empty: true, household };
   }
   const image = await downloadPickedJpeg(token, picked.baseUrl);
+  if (returnImage) {
+    const household = await store.update((data) => {
+      mustPerson(data, id).photosPickerSessionId = null;
+    });
+    return { done: true, image, household };
+  }
   const household = await store.update((data) => {
     const current = mustPerson(data, id);
     current.background = { color: current.background.color, image, gradient: null };

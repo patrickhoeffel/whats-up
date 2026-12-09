@@ -1,10 +1,12 @@
+import { overrideShowsDot, viewerBackgroundScope } from "../background.ts";
 import { applyPersonOrder, normalizeOrder } from "../order.ts";
 import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk } from "../schedule.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
-import type { DayEvent, Household, Interruptibility, Person, Preset } from "../types.ts";
+import type { Background, DayEvent, Household, Interruptibility, Person, Preset } from "../types.ts";
 
 const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
+const BACKGROUND_BOOK_KEY = "whatsup-viewer-backgrounds-v1";
 const SWATCHES = ["#3ea2b1", "#d17d83", "#41a777", "#d29d22", "#5e9bc9", "#bc7fc6", "#40a49a", "#d6856c"];
 const GRADIENTS: Array<[string, string]> = [
   ["#41a2b0", "#aad3d7"],
@@ -44,6 +46,7 @@ let queue: Promise<void> = Promise.resolve();
 let lastSig = "";
 let pickerTimer = 0;
 let pickerPersonId: string | null = null;
+let pickerOverrideFor: string | null = null;
 const timers = new Map<string, number>();
 const debounced = new Map<string, () => void>();
 
@@ -58,6 +61,7 @@ type SessionInfo = {
 
 let session: SessionInfo = { oauthConfigured: false, personId: null, mode: null, email: null, accountKey: null, people: [] };
 let viewerOrder: string[] | null = null;
+let viewerBackgrounds: Record<string, Background> = {};
 let editingOrder = false;
 let dragId: string | null = null;
 let dragPointer: number | null = null;
@@ -86,6 +90,7 @@ async function boot(): Promise<void> {
   try {
     session = await api<SessionInfo>("/api/session");
     await loadViewerOrder();
+    await loadViewerBackgrounds();
     const authError = new URLSearchParams(location.search).get("auth");
     if (authError) {
       banner = authMessage(authError);
@@ -110,6 +115,7 @@ async function boot(): Promise<void> {
 }
 
 async function refreshBoard(): Promise<void> {
+  await loadViewerBackgrounds();
   const next = await api<Household>("/api/household");
   noteSnapshot(next, false);
   state = next;
@@ -238,6 +244,80 @@ function writeLocalOrder(ids: string[]): string[] {
   return order;
 }
 
+type BackgroundBook = {
+  device?: Record<string, Background>;
+  viewers?: Record<string, Record<string, Background>>;
+  accounts?: Record<string, Record<string, Background>>;
+};
+
+async function loadViewerBackgrounds(): Promise<void> {
+  viewerBackgrounds = localBackgrounds();
+  if (session.mode !== "google" || !session.accountKey) return;
+  try {
+    const remote = await api<{ backgrounds: Record<string, Background> | null }>("/api/me/backgrounds");
+    if (remote.backgrounds) {
+      viewerBackgrounds = remote.backgrounds;
+      writeLocalBackgrounds(viewerBackgrounds);
+    }
+  } catch {
+    /* keep the backgrounds saved on this device */
+  }
+}
+
+function setOverride(personId: string, background: Background | null, paint = true): void {
+  if (session.personId === personId) return;
+  if (background) viewerBackgrounds = { ...viewerBackgrounds, [personId]: background };
+  else {
+    const next = { ...viewerBackgrounds };
+    delete next[personId];
+    viewerBackgrounds = next;
+  }
+  writeLocalBackgrounds(viewerBackgrounds);
+  if (paint) render();
+  if (session.mode !== "google" || !session.accountKey) return;
+  void api("/api/me/backgrounds", {
+    method: "PUT",
+    body: JSON.stringify({ personId, background }),
+  }).catch(() => showBanner("Saved on this phone. It will sync to your Google account when the server can store it."));
+}
+
+function shownBackground(person: Person): Background {
+  if (session.personId === person.id) return person.background;
+  return viewerBackgrounds[person.id] ?? person.background;
+}
+
+function localBackgrounds(): Record<string, Background> {
+  const book = readBackgroundBook();
+  const scope = viewerBackgroundScope(session);
+  if (scope.kind === "account") return book.accounts?.[scope.id] ?? {};
+  if (scope.kind === "viewer") return book.viewers?.[scope.id] ?? {};
+  return book.device ?? {};
+}
+
+function writeLocalBackgrounds(backgrounds: Record<string, Background>): void {
+  const book = readBackgroundBook();
+  const scope = viewerBackgroundScope(session);
+  if (scope.kind === "account") book.accounts = { ...book.accounts, [scope.id]: backgrounds };
+  else if (scope.kind === "viewer") book.viewers = { ...book.viewers, [scope.id]: backgrounds };
+  else book.device = backgrounds;
+  try {
+    localStorage.setItem(BACKGROUND_BOOK_KEY, JSON.stringify(book));
+  } catch {
+    /* private mode can refuse storage */
+  }
+}
+
+function readBackgroundBook(): BackgroundBook {
+  try {
+    const raw = localStorage.getItem(BACKGROUND_BOOK_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as BackgroundBook;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function readOrderBook(): { device?: string[]; accounts?: Record<string, string[]> } {
   try {
     const raw = localStorage.getItem(ORDER_BOOK_KEY);
@@ -354,12 +434,15 @@ function personBar(person: Person): string {
   const now = new Date();
   const display = displayedStatus(person, now);
   const open = expandedId === person.id;
-  const ink = barInk(person);
+  const background = shownBackground(person);
+  const painted = { ...person, background };
+  const ink = barInk(painted);
   const message = display.message.trim();
   const setAt = person.statusSetAt ? formatStatusWhen(person.statusSetAt, effectiveHour12()) : "";
-  return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(person)}">
+  const dot = overrideShowsDot(person.background, viewerBackgrounds[person.id], session.personId === person.id);
+  return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
     ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
-    <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}">${esc(person.name)}</button>
+    <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
     ${
       statusEditId === person.id
         ? presetHoldPanel(person)
@@ -427,37 +510,7 @@ function panelHtml(person: Person, now: Date): string {
     ${agendaHtml(person, now, hour12)}
     ${addForm(now)}
     <h3 class="section-label">Background</h3>
-    <div class="swatches">
-      ${SWATCHES.map((color) => {
-        const on = !person.background.image && !person.background.gradient && person.background.color.toLowerCase() === color;
-        return `<button class="swatch" type="button" data-action="swatch" data-color="${color}" style="background:${color}" aria-label="${color}" aria-pressed="${on ? "true" : "false"}"></button>`;
-      }).join("")}
-      <label class="swatch" style="background:${esc(person.background.color)}" aria-label="Custom color">
-        <input data-field="color" type="color" value="${esc(safeColor(person.background.color))}" aria-label="Custom color">
-      </label>
-    </div>
-    <h3 class="section-label">Gradient</h3>
-    <div class="swatches">
-      ${GRADIENTS.map(([from, to]) => {
-        const current = person.background.gradient;
-        const on = !person.background.image && current?.from === from && current?.to === to;
-        return `<button class="swatch gradient" type="button" data-action="gradient" data-from="${from}" data-to="${to}" style="background:linear-gradient(160deg, ${from}, ${to})" aria-label="Gradient ${from} to ${to}" aria-pressed="${on ? "true" : "false"}"></button>`;
-      }).join("")}
-    </div>
-    <div class="times">
-      <label class="field">From
-        <input data-field="gradient-from" type="color" value="${esc(safeColor(person.background.gradient?.from ?? person.background.color))}" aria-label="Gradient start">
-      </label>
-      <label class="field">To
-        <input data-field="gradient-to" type="color" value="${esc(safeColor(person.background.gradient?.to ?? "#e7c7ca"))}" aria-label="Gradient end">
-      </label>
-    </div>
-    <div class="row" style="margin-top:8px">
-      <label class="btn ghost file">Use a photo<input data-field="photo" type="file" accept="image/*" hidden></label>
-      ${person.hasPhotos ? `<button class="btn ghost" type="button" data-action="pick-photo">Google Photos</button>` : ""}
-      ${pickerPersonId === person.id ? `<button class="linkish" type="button" data-action="cancel-photo">Cancel pick</button>` : ""}
-      ${person.background.image ? `<button class="linkish" type="button" data-action="remove-photo">Remove photo</button>` : ""}
-    </div>
+    ${backgroundControls(person.background, "shared", { google: person.hasPhotos, picking: pickerPersonId === person.id && !pickerOverrideFor })}
     ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}. <button class="linkish" type="button" data-action="disconnect-google">Disconnect</button></p>` : ""}
     <h3 class="section-label">Name on the bar</h3>
     <label class="field">Shown on the side
@@ -513,6 +566,7 @@ function othersStatusPanel(person: Person, now: Date): string {
     </div>
     <p class="hint">${esc(person.name)} allows other people to set this status.</p>
     ${agendaHtml(person, now, effectiveHour12(), true)}
+    ${overrideBackgroundHtml(person)}
   </div>`;
 }
 
@@ -523,7 +577,63 @@ function readOnlyPanel(person: Person, now: Date): string {
     <p class="meta">${esc(INTERRUPT[display.interruptibility].label)}</p>
     ${agendaHtml(person, now, effectiveHour12(), true)}
     <p class="hint">${esc(person.name)} doesn't allow other people to set their status.</p>
+    ${overrideBackgroundHtml(person)}
   </div>`;
+}
+
+function overrideBackgroundHtml(person: Person): string {
+  const background = shownBackground(person);
+  const viewer = state?.people.find((item) => item.id === session.personId);
+  return `<h3 class="section-label">On your board</h3>
+    <p class="hint">Only you see this. ${esc(person.name)}'s own background stays what they chose.</p>
+    ${backgroundControls(background, "override", { google: Boolean(viewer?.hasPhotos), picking: pickerOverrideFor === person.id })}
+    ${viewerBackgrounds[person.id] ? `<button class="linkish" type="button" data-action="override-clear">Use their background</button>` : ""}`;
+}
+
+function backgroundControls(
+  background: Background,
+  mode: "shared" | "override",
+  options: { google: boolean; picking: boolean },
+): string {
+  const swatchAction = mode === "shared" ? "swatch" : "override-swatch";
+  const gradientAction = mode === "shared" ? "gradient" : "override-gradient";
+  const colorField = mode === "shared" ? "color" : "override-color";
+  const fromField = mode === "shared" ? "gradient-from" : "override-gradient-from";
+  const toField = mode === "shared" ? "gradient-to" : "override-gradient-to";
+  const photoField = mode === "shared" ? "photo" : "override-photo";
+  const removeAction = mode === "shared" ? "remove-photo" : "override-remove-photo";
+  const pickAction = mode === "shared" ? "pick-photo" : "override-pick-photo";
+  return `<div class="swatches">
+      ${SWATCHES.map((color) => {
+        const on = !background.image && !background.gradient && background.color.toLowerCase() === color;
+        return `<button class="swatch" type="button" data-action="${swatchAction}" data-color="${color}" style="background:${color}" aria-label="${color}" aria-pressed="${on ? "true" : "false"}"></button>`;
+      }).join("")}
+      <label class="swatch" style="background:${esc(background.color)}" aria-label="Custom color">
+        <input data-field="${colorField}" type="color" value="${esc(safeColor(background.color))}" aria-label="Custom color">
+      </label>
+    </div>
+    <h3 class="section-label">Gradient</h3>
+    <div class="swatches">
+      ${GRADIENTS.map(([from, to]) => {
+        const current = background.gradient;
+        const on = !background.image && current?.from === from && current?.to === to;
+        return `<button class="swatch gradient" type="button" data-action="${gradientAction}" data-from="${from}" data-to="${to}" style="background:linear-gradient(160deg, ${from}, ${to})" aria-label="Gradient ${from} to ${to}" aria-pressed="${on ? "true" : "false"}"></button>`;
+      }).join("")}
+    </div>
+    <div class="times">
+      <label class="field">From
+        <input data-field="${fromField}" type="color" value="${esc(safeColor(background.gradient?.from ?? background.color))}" aria-label="Gradient start">
+      </label>
+      <label class="field">To
+        <input data-field="${toField}" type="color" value="${esc(safeColor(background.gradient?.to ?? "#e7c7ca"))}" aria-label="Gradient end">
+      </label>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <label class="btn ghost file">Use a photo<input data-field="${photoField}" type="file" accept="image/*" hidden></label>
+      ${options.google ? `<button class="btn ghost" type="button" data-action="${pickAction}">Google Photos</button>` : ""}
+      ${options.picking ? `<button class="linkish" type="button" data-action="cancel-photo">Cancel pick</button>` : ""}
+      ${background.image ? `<button class="linkish" type="button" data-action="${removeAction}">Remove photo</button>` : ""}
+    </div>`;
 }
 
 function presetsHtml(person: Person): string {
@@ -737,11 +847,19 @@ function onClick(event: MouseEvent): void {
     return;
   }
   if (action === "pick-photo" && personId) {
+    pickerOverrideFor = null;
     void startPhotoPick(personId);
     return;
   }
-  if (action === "cancel-photo" && personId) {
-    stopPhotoPick(personId);
+  if (action === "override-pick-photo" && personId && session.personId) {
+    pickerOverrideFor = personId;
+    void startPhotoPick(session.personId);
+    return;
+  }
+  if (action === "cancel-photo") {
+    const id = pickerPersonId;
+    pickerOverrideFor = null;
+    stopPhotoPick(id ?? undefined);
     render();
     return;
   }
@@ -856,6 +974,28 @@ function onClick(event: MouseEvent): void {
     savePatch(person.id, { presets }, { presets });
     return;
   }
+  if (action === "override-swatch") {
+    const color = target.dataset.color;
+    if (!color) return;
+    setOverride(person.id, { color, image: null, gradient: null });
+    return;
+  }
+  if (action === "override-gradient") {
+    const from = target.dataset.from;
+    const to = target.dataset.to;
+    if (!from || !to) return;
+    setOverride(person.id, { color: from, image: null, gradient: { from, to } });
+    return;
+  }
+  if (action === "override-remove-photo") {
+    const background = shownBackground(person);
+    setOverride(person.id, { color: background.color, image: null, gradient: background.gradient });
+    return;
+  }
+  if (action === "override-clear") {
+    setOverride(person.id, null);
+    return;
+  }
   if (action === "swatch") {
     const color = target.dataset.color;
     if (!color) return;
@@ -957,6 +1097,36 @@ function onInput(event: Event): void {
       savePatch(personId, { background }, undefined, false);
     });
   }
+  if ((field === "override-color" || field === "override-gradient-from" || field === "override-gradient-to") && target instanceof HTMLInputElement) {
+    const root = target.closest(".panel");
+    const current = state.people.find((person) => person.id === personId);
+    if (!current) return;
+    const shown = shownBackground(current);
+    let background: Background;
+    if (field === "override-color") {
+      background = { color: target.value, image: null, gradient: null };
+    } else {
+      const from = root?.querySelector<HTMLInputElement>('[data-field="override-gradient-from"]')?.value ?? shown.gradient?.from ?? shown.color;
+      const to = root?.querySelector<HTMLInputElement>('[data-field="override-gradient-to"]')?.value ?? shown.gradient?.to ?? "#e7c7ca";
+      background = { color: from, image: null, gradient: { from, to } };
+    }
+    viewerBackgrounds = { ...viewerBackgrounds, [personId]: background };
+    const bar = target.closest<HTMLElement>(".bar");
+    if (bar) {
+      const painted = { ...current, background };
+      bar.dataset.ink = barInk(painted);
+      const style = barStyle(painted);
+      const colorMatch = /background-color:([^;]+)/.exec(style);
+      const imageMatch = /background-image:([^;]+)/.exec(style);
+      if (colorMatch?.[1]) bar.style.backgroundColor = colorMatch[1];
+      bar.style.backgroundImage = imageMatch?.[1] ?? "none";
+    }
+    debounce(`override:${personId}`, 250, () => {
+      const latest = viewerBackgrounds[personId];
+      if (latest) setOverride(personId, latest, false);
+    });
+    return;
+  }
   if ((field === "gradient-from" || field === "gradient-to") && target instanceof HTMLInputElement) {
     const root = target.closest(".panel");
     const from = root?.querySelector<HTMLInputElement>('[data-field="gradient-from"]')?.value ?? target.value;
@@ -1015,13 +1185,16 @@ function onChange(event: Event): void {
     savePatch(personId, { followCalendar: target.checked }, { followCalendar: target.checked });
     return;
   }
-  if (target.dataset.field === "photo" && target.files?.[0]) {
+  if ((target.dataset.field === "photo" || target.dataset.field === "override-photo") && target.files?.[0]) {
     const file = target.files[0];
+    const override = target.dataset.field === "override-photo";
     void compressImage(file)
       .then((image) => {
-        const color = state?.people.find((person) => person.id === personId)?.background.color ?? "#3ea2b1";
+        const person = state?.people.find((item) => item.id === personId);
+        const color = (override && person ? shownBackground(person).color : person?.background.color) ?? "#3ea2b1";
         const background = { color, image, gradient: null };
-        savePatch(personId, { background }, { background });
+        if (override) setOverride(personId, background);
+        else savePatch(personId, { background }, { background });
       })
       .catch((error: unknown) => {
         showBanner(error instanceof Error ? error.message : "Could not use that photo.");
@@ -1381,10 +1554,12 @@ window.addEventListener("pagehide", () => {
 });
 
 async function startPhotoPick(personId: string): Promise<void> {
+  const overrideFor = pickerOverrideFor;
   const started = await api<{ pickerUri: string; pollIntervalMs?: number }>(`/api/people/${personId}/photos/picker`, { method: "POST" });
   window.open(started.pickerUri, "_blank", "noopener");
   stopPhotoPick();
   pickerPersonId = personId;
+  pickerOverrideFor = overrideFor;
   const startedAt = Date.now();
   const tick = async () => {
     if (Date.now() - startedAt > 5 * 60 * 1000) {
@@ -1392,17 +1567,24 @@ async function startPhotoPick(personId: string): Promise<void> {
       showBanner("Photo picking timed out.");
       return;
     }
-    const result = await api<{ done?: boolean; empty?: boolean; cancelled?: boolean; household?: Household }>(
-      `/api/people/${personId}/photos/picker`,
+    const query = pickerOverrideFor ? "?apply=return" : "";
+    const result = await api<{ done?: boolean; empty?: boolean; cancelled?: boolean; household?: Household; image?: string }>(
+      `/api/people/${personId}/photos/picker${query}`,
     );
     if (result.cancelled) {
+      pickerOverrideFor = null;
       stopPhotoPick();
       return;
     }
     if (result.done) {
+      const targetId = pickerOverrideFor;
+      pickerOverrideFor = null;
       stopPhotoPick();
       if (result.household) state = result.household;
-      render();
+      if (targetId && result.image) {
+        const color = state?.people.find((person) => person.id === targetId)?.background.color ?? "#3ea2b1";
+        setOverride(targetId, { color, image: result.image, gradient: null });
+      } else render();
       if (result.empty) showBanner("No photo was chosen.");
     }
   };
@@ -1417,6 +1599,7 @@ function stopPhotoPick(personId?: string): void {
   pickerTimer = 0;
   const id = personId ?? pickerPersonId;
   pickerPersonId = null;
+  pickerOverrideFor = null;
   if (personId && id) void api(`/api/people/${id}/photos/picker`, { method: "DELETE" }).catch(() => undefined);
 }
 

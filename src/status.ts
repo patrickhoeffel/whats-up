@@ -16,6 +16,21 @@ export function revertExpiredStatuses(people: StoredPerson[], now: Date): boolea
   return changed;
 }
 
+/**
+ * A current status with no stamp still needs a time on the bar.
+ * Prefer the last time that person's record was saved. Otherwise use this read.
+ */
+export function stampMissingStatusTimes(people: StoredPerson[], now: Date): boolean {
+  let changed = false;
+  for (const person of people) {
+    if (person.statusSetAt) continue;
+    const updated = person.updatedAt ? Date.parse(person.updatedAt) : Number.NaN;
+    person.statusSetAt = Number.isFinite(updated) ? new Date(updated).toISOString() : now.toISOString();
+    changed = true;
+  }
+  return changed;
+}
+
 /** Call only when the message or interruptibility actually changed. */
 export function noteStatusChange(person: StoredPerson, now: Date): void {
   person.statusSetAt = now.toISOString();
