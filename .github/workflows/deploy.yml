@@ -16,12 +16,19 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          # This repo stores Git objects as SHA-256. checkout would otherwise
-          # fetch github.sha as a ref, and GitHub does not offer SHA-256 object
-          # ids that way ("couldn't find remote ref"). Fetch the branch instead.
-          ref: ${{ github.ref }}
+      - name: Checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # actions/checkout initializes a SHA-1 repo, and this repo is SHA-256
+          # ("mismatched algorithms: client sha1; server sha256").
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${auth}"
+          git fetch --no-tags --prune --depth=1 origin "+${{ github.ref }}:refs/remotes/origin/${{ github.ref_name }}"
+          git checkout --force -B "${{ github.ref_name }}" "refs/remotes/origin/${{ github.ref_name }}"
+          git config --local --unset-all http.https://github.com/.extraheader || true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -39,9 +46,17 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w 0)"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${auth}"
+          git fetch --no-tags --prune --depth=1 origin "+${{ github.ref }}:refs/remotes/origin/${{ github.ref_name }}"
+          git checkout --force -B "${{ github.ref_name }}" "refs/remotes/origin/${{ github.ref_name }}"
+          git config --local --unset-all http.https://github.com/.extraheader || true
 
       - name: Require Cloud Run secrets
         env:
