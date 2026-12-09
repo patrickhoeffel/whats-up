@@ -52,6 +52,7 @@ const debounced = new Map<string, () => void>();
 
 type SessionInfo = {
   oauthConfigured: boolean;
+  cloudRun: boolean;
   personId: string | null;
   mode: "google" | "dev" | null;
   email: string | null;
@@ -59,7 +60,15 @@ type SessionInfo = {
   people: Array<{ id: string; name: string }>;
 };
 
-let session: SessionInfo = { oauthConfigured: false, personId: null, mode: null, email: null, accountKey: null, people: [] };
+let session: SessionInfo = {
+  oauthConfigured: false,
+  cloudRun: false,
+  personId: null,
+  mode: null,
+  email: null,
+  accountKey: null,
+  people: [],
+};
 let viewerOrder: string[] | null = null;
 let viewerBackgrounds: Record<string, Background> = {};
 let editingOrder = false;
@@ -96,7 +105,7 @@ async function boot(): Promise<void> {
       banner = authMessage(authError);
       history.replaceState({}, "", "/");
     }
-    if (session.oauthConfigured && !session.personId) {
+    if (boardLocked()) {
       state = null;
       loadError = null;
       render();
@@ -331,7 +340,8 @@ function readOrderBook(): { device?: string[]; accounts?: Record<string, string[
 
 function authMessage(code: string): string {
   if (code === "denied") return "Google sign-in was cancelled.";
-  if (code === "taken") return "That Google account is already linked to someone else.";
+  if (code === "taken" || code === "already-linked") return "That person is already linked to a different Google account.";
+  if (code === "unknown") return "That Google account is not part of this household.";
   if (code === "config") return "Google sign-in is not configured on this server.";
   if (code === "state") return "Google sign-in expired. Try again.";
   return "Google sign-in didn't finish.";
@@ -375,7 +385,14 @@ function render(): void {
   }
 }
 
+function boardLocked(): boolean {
+  if (session.cloudRun && !session.oauthConfigured) return true;
+  if (session.oauthConfigured && session.mode !== "google") return true;
+  return false;
+}
+
 function view(): string {
+  if (session.cloudRun && !session.oauthConfigured && !loadError) return closedScreen();
   if (session.oauthConfigured && !session.personId && !loadError) return signInScreen();
   if (!state) {
     return `<main class="stage"><div class="board single">${
@@ -402,9 +419,16 @@ function view(): string {
 function signInScreen(): string {
   return `<main class="stage"><div class="board single">
     <h1 class="solo">Sign in with Google</h1>
-    <p class="hint">Each person uses their own Gmail account. That loads their calendar and lets them pick a background from Google Photos.</p>
-    ${session.people.map((person) => `<a class="btn" href="/api/auth/google/start?personId=${esc(person.id)}">Sign in as ${esc(person.name)}</a>`).join("")}
+    <p class="hint">Use the Google account for your place on this board. An account that is not part of the household cannot open it.</p>
+    <a class="btn" href="/api/auth/google/start">Sign in with Google</a>
     ${banner ? `<p class="toast" role="status">${esc(banner)}</p>` : ""}
+  </div></main>`;
+}
+
+function closedScreen(): string {
+  return `<main class="stage"><div class="board single">
+    <h1 class="solo">Sign-in is not set up</h1>
+    <p class="hint">This server is not configured for Google sign-in, so the board stays hidden.</p>
   </div></main>`;
 }
 

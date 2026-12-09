@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { onCloudRun } from "./accounts.ts";
 import { handleAuth, readSession } from "./auth.ts";
 import {
   createPhotoPickerSession,
@@ -262,12 +263,18 @@ function mustPerson(data: StoredHousehold, id: string): StoredPerson {
   return person;
 }
 
+function boardRequiresGoogle(): boolean {
+  return onCloudRun() || oauthConfigured();
+}
+
 function assertReader(req: http.IncomingMessage): void {
-  if (!oauthConfigured()) return;
-  if (!readSession(req)) throw new HttpError(401, "Sign in with Google.");
+  if (!boardRequiresGoogle()) return;
+  const session = readSession(req);
+  if (!session || session.mode !== "google") throw new HttpError(401, "Sign in with Google.");
 }
 
 function assertEditor(req: http.IncomingMessage, personId: string): void {
+  if (onCloudRun() && !oauthConfigured()) throw new HttpError(401, "Sign in with Google.");
   if (!oauthConfigured()) {
     const session = readSession(req);
     if (session?.mode === "dev" && session.personId !== personId) {
@@ -291,6 +298,7 @@ function viewerId(req: http.IncomingMessage): string | null {
 }
 
 async function assertPatchAllowed(store: Store, req: http.IncomingMessage, personId: string, body: unknown): Promise<void> {
+  if (onCloudRun() && !oauthConfigured()) throw new HttpError(401, "Sign in with Google.");
   if (oauthConfigured() && !readSession(req)) throw new HttpError(401, "Sign in with Google.");
   const viewer = viewerId(req);
   if (!viewer || viewer === personId) return;
@@ -630,7 +638,13 @@ async function main(): Promise<void> {
   app.server.listen(port, host, () => {
     console.log(`Household status at http://${host}:${port}`);
     console.log(`Shared data: ${app.store.location}`);
-    console.log(oauthConfigured() ? "Google sign-in: configured" : "Google sign-in: not configured (local shortcut)");
+    console.log(
+      oauthConfigured()
+        ? "Google sign-in: configured"
+        : onCloudRun()
+          ? "Google sign-in: not configured (board hidden)"
+          : "Google sign-in: not configured (local shortcut)",
+    );
   });
 }
 

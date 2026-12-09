@@ -133,6 +133,8 @@ select:focus-visible {
   justify-content: center;
   text-decoration: none;
   min-width: 220px;
+  background: #fffdfb;
+  color: #1c1917;
 }
 
 .offline {

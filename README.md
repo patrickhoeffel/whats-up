@@ -57,11 +57,29 @@ Do not commit a service account key. `service-account*.json` and `*firebase-admi
 
 Each person signs in with their own Gmail account. That sign-in is also the permission for their Google Calendar and for choosing a background from Google Photos. The server stores the refresh token in the household store and does not send it to the browser.
 
+Before that sign-in, the page is only a sign-in screen. It does not load names, status, the day, or backgrounds. One button starts Google sign-in. The visitor does not pick Pat, Sue, Jon, or Sam.
+
+After Google returns, the server matches the account:
+
+- If that Google account is already linked to one person (the Google subject id stored for them), they sign in as that person.
+- If it is not linked, it can claim a person only when the email is listed for that person in `HOUSEHOLD_GOOGLE_ACCOUNTS` and that person has no Google account yet.
+- Any other Google account gets no session and does not see the board. It cannot replace a person who is already linked.
+
+`HOUSEHOLD_GOOGLE_ACCOUNTS` is the allowlist you set. It is not in this repo. Use the person ids, not the side labels, and the Gmail address for each person:
+
+```
+patrick:someone@gmail.com,sue:someone@gmail.com,person-3:someone@gmail.com,person-4:someone@gmail.com
+```
+
+`patrick` and `sue` are the first two people. `person-3` and `person-4` are Jon and Sam until they rename themselves. Leave the value empty and nobody new can link. Someone who is already linked can still sign in.
+
 Nothing polls on a timer. The board loads when you open the page. Calendar reloads when you open the page or tap Refresh. A Google Photos pick checks the picker session only while that choice is in progress, and stops when the photo is saved, you tap Cancel, or you leave the page.
 
 ### What works before an OAuth client exists
 
-If `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are unset, Google sign-in, Calendar, and Photos stay off. The page says so and lets this browser pick which person it is. You can still edit status, presets, colors, and a photo from the phone, and you can paste a secret iCal address. That shortcut is not real authentication.
+If `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are unset, Google sign-in, Calendar, and Photos stay off. On your own computer the page says so and lets this browser pick which person it is. You can still edit status, presets, colors, and a photo from the phone, and you can paste a secret iCal address. That shortcut is not real authentication.
+
+On Cloud Run (`K_SERVICE` is set) that shortcut is off, even when the OAuth client is missing. The API does not return the household, and the page says sign-in is not set up. Nothing on the board is shown.
 
 `/api/auth/google/start` answers that sign-in is not configured. It does not invent a client id.
 
@@ -93,8 +111,9 @@ Set these where the process runs. On Cloud Run, the workflow reads them from Git
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Secret | OAuth web client secret |
 | `SESSION_SECRET` | Secret | A long random string that signs the sign-in cookie |
 | `PUBLIC_BASE_URL` | Variable | The origin only, such as `https://<your-cloud-run-host>`, with no path. Must match the redirect URI host. |
+| `HOUSEHOLD_GOOGLE_ACCOUNTS` | Secret | Allowlist `personId:email` pairs, comma-separated. Required before the first sign-in can link someone. |
 
-Locally, export the same variables in the shell, or leave them unset and use the browser shortcut.
+Locally, export the same variables in the shell, or leave the OAuth pair unset and use the browser shortcut. Do not set `K_SERVICE` locally; that is what Cloud Run sets, and it hides the shortcut.
 
 ## Your order
 
@@ -114,7 +133,9 @@ Open someone else's bar to change how their background looks on your board only.
 
 The container is the `Dockerfile` in this repo. Cloud Run injects `PORT`. The workflow also sets `DATA_STORE=firestore` and `GOOGLE_CLOUD_PROJECT` from `GCP_PROJECT_ID`.
 
-Set these in the GitHub repository settings for `patrickhoeffel/whats-up`. Names are placeholders. Use your own project. Under Settings → Actions → General → Workflow permissions, allow Actions to read repository contents so the checkout step can see this private repo.
+Set these in the GitHub repository settings for `patrickhoeffel/whats-up`. Names are placeholders. Use your own project.
+
+Checkout on this repo failed with `fatal: couldn't find remote ref <sha>` because the repository uses SHA-256 Git object ids. `actions/checkout` fetches `github.sha` as a Git ref, and GitHub does not offer SHA-256 object ids that way. The workflow token already had Contents: read. That is not a Workflow permissions setting. The workflow now checks out `github.ref` (the branch) instead of the raw object id.
 
 | Name | Kind | What to put |
 | --- | --- | --- |
@@ -123,10 +144,11 @@ Set these in the GitHub repository settings for `patrickhoeffel/whats-up`. Names
 | `GCP_SERVICE_NAME` | Variable | Cloud Run service name. If empty, the workflow uses `whats-up`. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Secret | Workload Identity provider resource name |
 | `GCP_SERVICE_ACCOUNT` | Secret | Deployer service account email |
+| `HOUSEHOLD_GOOGLE_ACCOUNTS` | Secret | The same allowlist as above. The workflow passes it to Cloud Run. |
 
 The deployer service account needs to deploy Cloud Run and act as the runtime service account (typically Cloud Run Admin, Service Account User, and permission to run Cloud Build from source). The workflow uses Workload Identity Federation, not a JSON key stored in GitHub.
 
-`--allow-unauthenticated` is set so a phone can open the URL. The app has no login. Anyone with the URL can see and edit the household until you remove that flag or put a login in front of it.
+`--allow-unauthenticated` stays so a phone can open the URL and reach the sign-in page. Cloud Run IAM is not the lock. The app requires Google sign-in before it returns household data. An account that is not linked, and not on `HOUSEHOLD_GOOGLE_ACCOUNTS`, does not see the board.
 
 In Google Cloud, enable Cloud Run, Cloud Build, Artifact Registry, and Firestore in Native mode before the first deploy.
 

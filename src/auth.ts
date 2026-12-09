@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { onCloudRun, parseHouseholdAccounts, resolveGoogleAccount } from "./accounts.ts";
 import { googleAuthUrl, oauthConfigured } from "./google.ts";
 import { normalizeOrder } from "./order.ts";
 import { backgroundField, defaultDataFile } from "./store.ts";
@@ -50,15 +51,21 @@ export async function handleAuth(
   const method = req.method || "GET";
   if (url.pathname === "/api/session" && method === "GET") {
     const session = readSession(req);
-    const stored = await store.readStored();
-    const signedIn = session ? stored.people.find((person) => person.id === session.personId) : undefined;
+    const configured = oauthConfigured();
+    const cloudRun = onCloudRun();
+    const localShortcut = !cloudRun && !configured;
+    const reveal = (configured && session?.mode === "google") || localShortcut;
+    const stored = reveal ? await store.readStored() : null;
+    const signedIn =
+      session && stored ? stored.people.find((person) => person.id === session.personId) : undefined;
     sendJson(res, 200, {
-      oauthConfigured: oauthConfigured(),
-      personId: session?.personId ?? null,
-      mode: session?.mode ?? null,
-      email: signedIn?.googleEmail ?? null,
+      oauthConfigured: configured,
+      cloudRun,
+      personId: reveal ? session?.personId ?? null : null,
+      mode: reveal ? session?.mode ?? null : null,
+      email: session?.mode === "google" ? signedIn?.googleEmail ?? null : null,
       accountKey: session?.mode === "google" ? signedIn?.googleSub ?? null : null,
-      people: stored.people.map((person) => ({ id: person.id, name: person.name })),
+      people: reveal && stored ? stored.people.map((person) => ({ id: person.id, name: person.name })) : [],
     });
     return true;
   }
@@ -134,8 +141,8 @@ export async function handleAuth(
   }
 
   if (url.pathname === "/api/auth/dev" && method === "POST") {
-    if (oauthConfigured()) {
-      sendJson(res, 400, { error: "Google sign-in is configured. Use that instead of the local shortcut." });
+    if (oauthConfigured() || onCloudRun()) {
+      sendJson(res, 403, { error: "The local sign-in shortcut is not available." });
       return true;
     }
     const body = await readJson(req);
@@ -160,13 +167,8 @@ export async function handleAuth(
       sendText(res, 400, "Google sign-in is not configured. Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET.");
       return true;
     }
-    const personId = url.searchParams.get("personId") ?? "";
-    if (!PERSON_IDS.includes(personId as (typeof PERSON_IDS)[number])) {
-      sendText(res, 400, "Pick one of the four people before signing in.");
-      return true;
-    }
     const nonce = crypto.randomBytes(16).toString("hex");
-    setCookie(res, STATE_COOKIE, sign({ nonce, personId, exp: Date.now() + 10 * 60 * 1000 }), req, 600);
+    setCookie(res, STATE_COOKIE, sign({ nonce, exp: Date.now() + 10 * 60 * 1000 }), req, 600);
     const location = googleAuthUrl({
       clientId: process.env.GOOGLE_OAUTH_CLIENT_ID?.trim() ?? "",
       redirectUri: redirectUri(req),
@@ -202,32 +204,46 @@ async function finishGoogleSignIn(req: http.IncomingMessage, res: http.ServerRes
   const code = url.searchParams.get("code") ?? "";
   const state = url.searchParams.get("state") ?? "";
   const statePayload = verify(readCookie(req, STATE_COOKIE) ?? "");
-  if (!code || !statePayload || statePayload.nonce !== state || typeof statePayload.personId !== "string") {
+  if (!code || !statePayload || statePayload.nonce !== state) {
     fail("state");
     return;
   }
-  const personId = statePayload.personId;
+  let personId = "";
   try {
     const { exchangeAuthCode } = await import("./google.ts");
     const linked = await exchangeAuthCode({ code, redirectUri: redirectUri(req) });
     await store.update((data) => {
-      const taken = data.people.find((person) => person.googleSub === linked.sub && person.id !== personId);
-      if (taken) {
-        const error = new Error("taken");
-        error.name = "AccountTaken";
+      const decision = resolveGoogleAccount(
+        data.people.map((person) => ({ id: person.id, googleSub: person.googleSub })),
+        { sub: linked.sub, email: linked.email },
+        parseHouseholdAccounts(process.env.HOUSEHOLD_GOOGLE_ACCOUNTS),
+      );
+      if (!decision.ok) {
+        const error = new Error(decision.reason);
+        error.name = decision.reason === "already-linked" ? "AlreadyLinked" : "UnknownAccount";
         throw error;
       }
-      const person = data.people.find((item) => item.id === personId);
-      if (!person) throw new Error("missing");
-      person.googleSub = linked.sub;
+      const person = data.people.find((item) => item.id === decision.personId);
+      if (!person || (person.googleSub && person.googleSub !== linked.sub)) {
+        const error = new Error("already-linked");
+        error.name = "AlreadyLinked";
+        throw error;
+      }
+      if (!person.googleSub) person.googleSub = linked.sub;
       person.googleEmail = linked.email;
       if (linked.refreshToken) person.googleRefreshToken = linked.refreshToken;
       person.googleAccessToken = linked.accessToken;
       person.googleAccessTokenExpiresAt = linked.expiresAt;
       person.googleScopes = linked.scope;
+      personId = person.id;
     });
   } catch (error) {
-    fail(error instanceof Error && error.name === "AccountTaken" ? "taken" : "failed");
+    const name = error instanceof Error ? error.name : "";
+    fail(name === "AlreadyLinked" ? "already-linked" : name === "UnknownAccount" ? "unknown" : "failed");
+    return;
+  }
+  if (!personId) {
+    fail("failed");
     return;
   }
   clearCookie(res, STATE_COOKIE, req);

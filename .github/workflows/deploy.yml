@@ -17,6 +17,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # This repo stores Git objects as SHA-256. checkout would otherwise
+          # fetch github.sha as a ref, and GitHub does not offer SHA-256 object
+          # ids that way ("couldn't find remote ref"). Fetch the branch instead.
+          ref: ${{ github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -35,6 +40,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
       - name: Require Cloud Run secrets
         env:
@@ -67,4 +74,5 @@ jobs:
             GOOGLE_OAUTH_CLIENT_ID=${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
             GOOGLE_OAUTH_CLIENT_SECRET=${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
             SESSION_SECRET=${{ secrets.SESSION_SECRET }}
+            HOUSEHOLD_GOOGLE_ACCOUNTS=${{ secrets.HOUSEHOLD_GOOGLE_ACCOUNTS }}
           flags: --allow-unauthenticated
