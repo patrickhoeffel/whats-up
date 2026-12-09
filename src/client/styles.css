@@ -71,6 +71,13 @@ select:focus-visible {
 
 .who-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 
+.app-mark {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  display: block;
+}
+
 .version {
   margin-left: auto;
   color: #d6d3d1;

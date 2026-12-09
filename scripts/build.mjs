@@ -25,6 +25,7 @@ await esbuild.build({
 
 await copyFile("src/client/index.html", "dist/public/index.html");
 await copyFile("src/client/styles.css", "dist/public/styles.css");
+await copyFile("src/client/clock.svg", "dist/public/clock.svg");
 await writeFile("dist/package.json", JSON.stringify({ private: true, type: "module" }) + "\n");
 
 console.log("Built dist/server.js and dist/public. Run: node dist/server.js");
