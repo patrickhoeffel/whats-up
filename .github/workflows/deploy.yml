@@ -1,5 +1,6 @@
 # Builds the app on every push to main.
-# Deploys to Cloud Run only after the repository variable GCP_PROJECT_ID is set.
+# Deploys to Cloud Run when the repository variable GCP_PROJECT_ID is set.
+# The project id used for deploy prefers the prod environment secret of the same name.
 # This file does not contain a project id or any credential.
 
 name: Cloud Run
@@ -40,7 +41,10 @@ jobs:
 
   deploy:
     needs: test
+    # Environment secrets are not available in this if. The repository variable
+    # gates the job; the prod secret is preferred once the job is running.
     if: ${{ vars.GCP_PROJECT_ID != '' }}
+    environment: prod
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -76,18 +80,117 @@ jobs:
 
       - uses: google-github-actions/setup-gcloud@v2
 
-      - uses: google-github-actions/deploy-cloudrun@v2
-        with:
-          project_id: ${{ vars.GCP_PROJECT_ID }}
-          region: ${{ vars.GCP_REGION != '' && vars.GCP_REGION || 'us-central1' }}
-          service: ${{ vars.GCP_SERVICE_NAME != '' && vars.GCP_SERVICE_NAME || 'whats-up' }}
-          source: .
-          env_vars: |-
-            DATA_STORE=firestore
-            GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }}
-            PUBLIC_BASE_URL=${{ vars.PUBLIC_BASE_URL }}
-            GOOGLE_OAUTH_CLIENT_ID=${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
-            GOOGLE_OAUTH_CLIENT_SECRET=${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
-            SESSION_SECRET=${{ secrets.SESSION_SECRET }}
-            HOUSEHOLD_GOOGLE_ACCOUNTS=${{ secrets.HOUSEHOLD_GOOGLE_ACCOUNTS }}
-          flags: --allow-unauthenticated
+      - name: Deploy to Cloud Run
+        env:
+          GCP_PROJECT_ID_SECRET: ${{ secrets.GCP_PROJECT_ID }}
+          GCP_PROJECT_ID_VAR: ${{ vars.GCP_PROJECT_ID }}
+          GCP_REGION: ${{ vars.GCP_REGION }}
+          GCP_SERVICE_NAME: ${{ vars.GCP_SERVICE_NAME }}
+          PUBLIC_BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
+          GOOGLE_OAUTH_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          GOOGLE_OAUTH_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+          HOUSEHOLD_GOOGLE_ACCOUNTS: ${{ secrets.HOUSEHOLD_GOOGLE_ACCOUNTS }}
+          ENV_FILE: ${{ runner.temp }}/cloudrun-env.yaml
+          DEPLOY_META: ${{ runner.temp }}/deploy-meta.txt
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$ENV_FILE" "$DEPLOY_META"' EXIT
+          python3 - << 'PY'
+          import json, os, sys
+          secret = os.environ.get("GCP_PROJECT_ID_SECRET", "").strip()
+          variable = os.environ.get("GCP_PROJECT_ID_VAR", "").strip()
+          project = secret or variable
+          if not project:
+              print("GCP_PROJECT_ID is missing from the prod environment secret and the repository variable.")
+              sys.exit(1)
+          print("Using prod environment secret for GCP_PROJECT_ID." if secret else "Prod secret GCP_PROJECT_ID is empty; using the repository variable.")
+          region = os.environ.get("GCP_REGION", "").strip() or "us-central1"
+          service = os.environ.get("GCP_SERVICE_NAME", "").strip() or "whats-up"
+          allow = os.environ.get("HOUSEHOLD_GOOGLE_ACCOUNTS", "")
+          ids = []
+          for part in allow.split(","):
+              piece = part.strip()
+              if not piece:
+                  continue
+              person, sep, email = piece.partition(":")
+              person = person.strip()
+              email = email.strip()
+              if not sep or "@" not in email or not person:
+                  print("HOUSEHOLD_GOOGLE_ACCOUNTS has an entry that is not person:email.")
+                  sys.exit(1)
+              ids.append(person)
+          expected = ["patrick", "sue", "person-3", "person-4"]
+          if ids != expected:
+              print("HOUSEHOLD_GOOGLE_ACCOUNTS people:", ",".join(ids) or "(none)")
+              print("Expected patrick,sue,person-3,person-4 with no extra entries.")
+              sys.exit(1)
+          print("Allowlist has patrick, sue, person-3, and person-4.")
+          for key in ("GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "SESSION_SECRET"):
+              if not os.environ.get(key, "").strip():
+                  print(f"{key} is empty.")
+                  sys.exit(1)
+          print("OAuth client and session secret are set.")
+          values = {
+              "DATA_STORE": "firestore",
+              "GOOGLE_CLOUD_PROJECT": project,
+              "GOOGLE_OAUTH_CLIENT_ID": os.environ["GOOGLE_OAUTH_CLIENT_ID"],
+              "GOOGLE_OAUTH_CLIENT_SECRET": os.environ["GOOGLE_OAUTH_CLIENT_SECRET"],
+              "SESSION_SECRET": os.environ["SESSION_SECRET"],
+              "HOUSEHOLD_GOOGLE_ACCOUNTS": allow,
+          }
+          public = os.environ.get("PUBLIC_BASE_URL", "").strip()
+          if public:
+              values["PUBLIC_BASE_URL"] = public
+          path = os.environ["ENV_FILE"]
+          with open(path, "w", encoding="utf-8") as fh:
+              for key, value in values.items():
+                  fh.write(f"{key}: {json.dumps(value)}\n")
+          os.chmod(path, 0o600)
+          open(os.environ["DEPLOY_META"], "w", encoding="utf-8").write(f"{project}\n{region}\n{service}\n")
+          PY
+          IFS= read -r PROJECT_ID < "$DEPLOY_META"
+          IFS= read -r REGION < <(sed -n '2p' "$DEPLOY_META")
+          IFS= read -r SERVICE < <(sed -n '3p' "$DEPLOY_META")
+          rm -f "$DEPLOY_META"
+          # No commit-sha label: this repo's SHA-256 ids are 64 characters, and
+          # Cloud Run labels stop at 63. Env vars go in a YAML file so commas in
+          # HOUSEHOLD_GOOGLE_ACCOUNTS stay inside that one value.
+          revision="$(
+            gcloud run deploy "$SERVICE" \
+              --project="$PROJECT_ID" \
+              --region="$REGION" \
+              --source=. \
+              --allow-unauthenticated \
+              --env-vars-file="$ENV_FILE" \
+              --quiet \
+              --format='value(status.latestReadyRevisionName)'
+          )"
+          rm -f "$ENV_FILE"
+          url="$(gcloud run services describe "$SERVICE" --project="$PROJECT_ID" --region="$REGION" --format='value(status.url)')"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Revision: $revision"
+          echo "URL: $url"
+          python3 - "$url" << 'PY'
+          import json, sys, urllib.error, urllib.request
+          url = sys.argv[1].rstrip("/")
+          with urllib.request.urlopen(url + "/api/session", timeout=30) as response:
+              session = json.load(response)
+          print("version", session.get("version"))
+          print("oauthConfigured", session.get("oauthConfigured"))
+          print("cloudRun", session.get("cloudRun"))
+          print("personId", session.get("personId"))
+          household = urllib.request.Request(url + "/api/household")
+          try:
+              with urllib.request.urlopen(household, timeout=30) as response:
+                  body = response.read().decode("utf-8", "replace")
+                  status = response.status
+          except urllib.error.HTTPError as error:
+              body = error.read().decode("utf-8", "replace")
+              status = error.code
+          leaked = "At my desk" in body or '"name":"Pat"' in body or '"name": "Pat"' in body
+          print("household_status", status)
+          print("household_includes_names", leaked)
+          PY
