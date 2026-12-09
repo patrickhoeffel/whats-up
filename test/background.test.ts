@@ -43,7 +43,7 @@ describe("viewer background override", () => {
     const after = await store.getPublic();
     assert.deepEqual(after.people.find((person) => person.id === "person-4")?.background, sam?.background);
     assert.equal(after.revision, before.revision);
-    assert.deepEqual(saved["person-4"], sky);
+    assert.deepEqual(saved["person-4"], { ...sky, imageName: null });
     assert.equal(await store.getViewerBackgrounds("sub-sue"), null);
     assert.deepEqual(await store.setViewerBackground("sub-pat", "person-4", null), {});
     fs.rmSync(dir, { recursive: true, force: true });

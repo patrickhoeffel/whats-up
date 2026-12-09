@@ -105,7 +105,7 @@ export async function getPhotoPickerSession(accessToken: string, sessionId: stri
   return parsePickerSession(await response.json());
 }
 
-export async function listPickedPhoto(accessToken: string, sessionId: string): Promise<{ baseUrl: string; mimeType: string } | null> {
+export async function listPickedPhoto(accessToken: string, sessionId: string): Promise<{ baseUrl: string; mimeType: string; filename: string | null } | null> {
   const url = new URL("https://photospicker.googleapis.com/v1/mediaItems");
   url.searchParams.set("sessionId", sessionId);
   url.searchParams.set("pageSize", "1");
@@ -117,8 +117,9 @@ export async function listPickedPhoto(accessToken: string, sessionId: string): P
   const mediaFile = item.mediaFile && typeof item.mediaFile === "object" ? (item.mediaFile as Record<string, unknown>) : item;
   const baseUrl = typeof mediaFile.baseUrl === "string" ? mediaFile.baseUrl : "";
   const mimeType = typeof mediaFile.mimeType === "string" ? mediaFile.mimeType : "image/jpeg";
+  const filename = typeof mediaFile.filename === "string" ? mediaFile.filename : null;
   if (!baseUrl) return null;
-  return { baseUrl, mimeType };
+  return { baseUrl, mimeType, filename };
 }
 
 /** Ask Google for a small JPEG. The baseUrl expires and needs the OAuth token, so the server copies the bytes. */

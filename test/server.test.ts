@@ -71,13 +71,14 @@ describe("household api", () => {
       const saved = await fetch(`${base}/api/people/sue`, {
         method: "PATCH",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ background: { color: "#d17d83", image: `data:image/jpeg;base64,${jpeg}` } }),
+        body: JSON.stringify({ background: { color: "#d17d83", image: `data:image/jpeg;base64,${jpeg}`, imageName: "IMG_2041.jpg" } }),
       });
       assert.equal(saved.status, 200);
-      const household = (await saved.json()) as { people: Array<{ id: string; background: { image: string | null } }> };
+      const household = (await saved.json()) as { people: Array<{ id: string; background: { image: string | null; imageName?: string | null } }> };
       const image = household.people.find((person) => person.id === "sue")?.background.image ?? "";
       assert.match(image, /^\/api\/people\/sue\/background\.jpg\?v=\d+$/);
       assert.equal(image.includes("base64"), false);
+      assert.equal(household.people.find((person) => person.id === "sue")?.background.imageName, "IMG_2041.jpg");
       const photo = await fetch(`${base}${image}`);
       assert.equal(photo.status, 200);
       assert.match(photo.headers.get("content-type") || "", /image\/jpeg/);

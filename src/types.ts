@@ -7,6 +7,8 @@ export type EventSource = "manual" | "google";
 export type Background = {
   color: string;
   image: string | null;
+  /** File name the photo came from, shown on setup. Missing for photos saved before names were kept. */
+  imageName?: string | null;
 };
 
 export type Preset = {
