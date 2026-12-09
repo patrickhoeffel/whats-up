@@ -1,27 +1,66 @@
-import type { DayEvent, Interruptibility, Person } from "./types.ts";
+import type { Block, CalendarPriority, Interruptibility, Person, Routines } from "./types.ts";
 
 const WEEKDAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"] as const;
 
-export type NormalizedEvent = {
+/** A block or timed calendar event as real instants. */
+export type Span = {
   id: string;
   title: string;
-  source: DayEvent["source"];
-  interruptibility: Interruptibility | null;
-  allDay: boolean;
-  startMin: number;
-  endMin: number;
+  interruptibility: Interruptibility;
+  /** A routine block, a one-off block for one date, or a calendar event. */
+  kind: "routine" | "today" | "calendar";
+  startMs: number;
+  endMs: number;
 };
 
-export type AgendaItem =
-  | { kind: "allday"; event: NormalizedEvent }
-  | { kind: "event"; event: NormalizedEvent; now: boolean }
+export type DayRow =
+  | { kind: "allday"; id: string; title: string }
+  | {
+      kind: "block";
+      span: Span;
+      /** Minutes into this day, cut off at midnight on both sides. */
+      startMin: number;
+      endMin: number;
+      /** The clock times the block really starts and ends, which may fall on the day before or after. */
+      startClock: number;
+      endClock: number;
+      /** The day's plan calls for this one right now. */
+      now: boolean;
+      /** Crosses another of the person's own blocks. */
+      overlaps: boolean;
+      /** Started the day before. */
+      carried: boolean;
+      /** Ends the day after. */
+      nextDay: boolean;
+    }
   | { kind: "open"; startMin: number; endMin: number; now: boolean };
 
 export type DisplayedStatus = {
   message: string;
   interruptibility: Interruptibility;
+  /** A status set by hand, one of the person's blocks, a calendar event, or their default. */
+  source: "status" | "block" | "calendar" | "default";
   fromCalendar: boolean;
+  /** When the bar started showing this. */
+  since: Date | null;
 };
+
+export type SchedulePerson = Pick<Person, "events" | "routines" | "calendarPriority">;
+
+export type StatusPerson = SchedulePerson &
+  Pick<
+    Person,
+    | "message"
+    | "interruptibility"
+    | "statusSetAt"
+    | "statusExpiresAt"
+    | "defaultMessage"
+    | "defaultInterruptibility"
+    | "defaultDurationMinutes"
+    | "nextMessage"
+    | "nextInterruptibility"
+    | "nextAt"
+  >;
 
 type RRule = {
   freq: "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
@@ -120,138 +159,166 @@ export function isAllowedCalendarRedirect(raw: string): boolean {
   return url.hostname === "calendar.google.com" || url.hostname === "calendar.googleusercontent.com";
 }
 
-function startOfLocalDay(now: Date): Date {
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+function localDay(now: Date, offset: number): Date {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, 0, 0, 0, 0);
 }
 
-export function eventsForLocalDay(events: DayEvent[], now: Date): NormalizedEvent[] {
-  const ymd = localYmd(now);
-  const dayStart = startOfLocalDay(now).getTime();
-  const dayEnd = dayStart + 24 * 60 * 60 * 1000;
-  const out: NormalizedEvent[] = [];
+function atMinutes(day: Date, minutes: number): number {
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, minutes, 0, 0).getTime();
+}
 
-  for (const event of events) {
-    if (event.source === "example" || event.source === "manual") {
-      if (event.source === "manual" && event.date !== ymd) continue;
-      if (event.allDay) {
-        out.push(normalize(event, 0, 24 * 60, true));
-        continue;
-      }
-      if (!event.startTime || !event.endTime) continue;
-      const startMin = parseHm(event.startTime);
-      const endMin = parseHm(event.endTime);
-      if (startMin === null || endMin === null || endMin <= startMin) continue;
-      out.push(normalize(event, startMin, endMin, false));
-      continue;
+export function isWeekend(day: Date): boolean {
+  return day.getDay() === 0 || day.getDay() === 6;
+}
+
+export function routineFor(day: Date): keyof Routines {
+  return isWeekend(day) ? "weekend" : "weekday";
+}
+
+/**
+ * Everything timed on this person's days as real instants: the routine for each day,
+ * one-off blocks on their date, and timed calendar events. All-day calendar events are left out;
+ * they are listed on the day but never take over the bar.
+ * Reaches back a week so an old hand-set status still ends at the first block after it.
+ */
+export function scheduledSpans(person: SchedulePerson, now: Date): Span[] {
+  const spans: Span[] = [];
+  for (let offset = -7; offset <= 1; offset += 1) {
+    const day = localDay(now, offset);
+    const ymd = localYmd(day);
+    for (const block of person.routines[routineFor(day)]) {
+      pushTimed(spans, day, block.id, block.text, block.interruptibility, "routine", block.startTime, block.endTime);
     }
-
-    if (event.allDay && event.date) {
-      const endDate = event.endDate ?? nextYmd(event.date);
-      if (ymd >= event.date && ymd < endDate) out.push(normalize(event, 0, 24 * 60, true));
-      continue;
+    for (const event of person.events) {
+      if (event.source !== "manual" || event.date !== ymd || event.allDay || !event.startTime || !event.endTime) continue;
+      pushTimed(spans, day, event.id, event.title, event.interruptibility ?? "busy", "today", event.startTime, event.endTime);
     }
-
-    if (!event.start || !event.end) continue;
-    const start = new Date(event.start).getTime();
-    const end = new Date(event.end).getTime();
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= dayStart || start >= dayEnd) continue;
-    const startMin = Math.max(0, Math.round((start - dayStart) / 60000));
-    const endMin = Math.min(24 * 60, Math.round((end - dayStart) / 60000));
-    if (endMin <= startMin) continue;
-    out.push(normalize(event, startMin, endMin, false));
   }
-
-  return out;
+  for (const event of person.events) {
+    if (event.source !== "google" || event.allDay || !event.start || !event.end) continue;
+    const startMs = Date.parse(event.start);
+    const endMs = Date.parse(event.end);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
+    spans.push({ id: event.id, title: event.title, interruptibility: event.interruptibility ?? "busy", kind: "calendar", startMs, endMs });
+  }
+  return spans;
 }
 
-function normalize(event: DayEvent, startMin: number, endMin: number, allDay: boolean): NormalizedEvent {
+function pushTimed(
+  spans: Span[],
+  day: Date,
+  id: string,
+  title: string,
+  interruptibility: Interruptibility,
+  kind: Span["kind"],
+  startTime: string,
+  endTime: string,
+): void {
+  const startMin = parseHm(startTime);
+  const endMin = parseHm(endTime);
+  if (startMin === null || endMin === null || startMin === endMin || !title.trim()) return;
+  spans.push({
+    id,
+    title,
+    interruptibility,
+    kind,
+    startMs: atMinutes(day, startMin),
+    endMs: atMinutes(day, endMin > startMin ? endMin : endMin + 24 * 60),
+  });
+}
+
+/** Among overlapping blocks from one source, the one that started most recently shows. */
+function latestStarted(spans: Span[], at: number, calendar: boolean): Span | null {
+  let best: Span | null = null;
+  for (const span of spans) {
+    if ((span.kind === "calendar") !== calendar) continue;
+    if (at < span.startMs || at >= span.endMs) continue;
+    if (!best || span.startMs >= best.startMs) best = span;
+  }
+  return best;
+}
+
+/** The block or calendar event the day calls for at this instant. The other source shows in the winner's gaps. */
+export function scheduledAt(spans: Span[], priority: CalendarPriority, at: number): Span | null {
+  const own = latestStarted(spans, at, false);
+  const calendar = latestStarted(spans, at, true);
+  return priority === "calendar" ? (calendar ?? own) : (own ?? calendar);
+}
+
+type HandSet = { message: string; interruptibility: Interruptibility; setMs: number; expiresMs: number | null };
+
+/** The hand-set status as of this instant. A planned Next that has come due counts, as the server will apply it on its next read. */
+function handSetAt(person: StatusPerson, at: number): HandSet {
+  const nextMessage = person.nextMessage?.trim() ?? "";
+  const nextAt = nextMessage && person.nextAt ? Date.parse(person.nextAt) : Number.NaN;
+  if (Number.isFinite(nextAt) && nextAt <= at) {
+    const minutes = person.defaultDurationMinutes;
+    return {
+      message: nextMessage,
+      interruptibility: person.nextInterruptibility ?? "busy",
+      setMs: nextAt,
+      expiresMs: minutes ? nextAt + minutes * 60_000 : null,
+    };
+  }
+  const expires = person.statusExpiresAt ? Date.parse(person.statusExpiresAt) : Number.NaN;
   return {
-    id: event.id,
-    title: event.title,
-    source: event.source,
-    interruptibility: event.interruptibility,
-    allDay,
-    startMin,
-    endMin,
-  };
-}
-
-export function buildAgenda(events: DayEvent[], now: Date): AgendaItem[] {
-  const normalized = eventsForLocalDay(events, now);
-  const allDay = normalized.filter((event) => event.allDay);
-  const timed = normalized
-    .filter((event) => !event.allDay)
-    .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
-  if (allDay.length === 0 && timed.length === 0) return [];
-
-  const nowMin = now.getHours() * 60 + now.getMinutes();
-  let windowStart = 7 * 60;
-  let windowEnd = 21 * 60;
-  for (const event of timed) {
-    windowStart = Math.min(windowStart, event.startMin);
-    windowEnd = Math.max(windowEnd, event.endMin);
-  }
-
-  const items: AgendaItem[] = allDay.map((event) => ({ kind: "allday", event }));
-  let cursor = windowStart;
-  for (const event of timed) {
-    const start = Math.max(event.startMin, windowStart);
-    const end = Math.min(event.endMin, windowEnd);
-    if (start > cursor) {
-      items.push({
-        kind: "open",
-        startMin: cursor,
-        endMin: start,
-        now: nowMin >= cursor && nowMin < start,
-      });
-    }
-    items.push({
-      kind: "event",
-      event,
-      now: nowMin >= event.startMin && nowMin < event.endMin,
-    });
-    cursor = Math.max(cursor, end);
-  }
-  if (cursor < windowEnd) {
-    items.push({
-      kind: "open",
-      startMin: cursor,
-      endMin: windowEnd,
-      now: nowMin >= cursor && nowMin < windowEnd,
-    });
-  }
-
-  return items.filter((item) => item.kind !== "open" || item.endMin - item.startMin >= 10);
-}
-
-export function currentCalendarEvent(events: DayEvent[], now: Date): NormalizedEvent | null {
-  const nowMin = now.getHours() * 60 + now.getMinutes();
-  for (const event of eventsForLocalDay(events, now)) {
-    if (event.source !== "google") continue;
-    if (event.allDay || (nowMin >= event.startMin && nowMin < event.endMin)) return event;
-  }
-  return null;
-}
-
-export function displayedStatus(
-  person: Pick<Person, "message" | "interruptibility" | "followCalendar" | "events">,
-  now: Date,
-): DisplayedStatus {
-  if (person.followCalendar) {
-    const current = currentCalendarEvent(person.events, now);
-    if (current) {
-      return {
-        message: current.title,
-        interruptibility: current.interruptibility ?? "busy",
-        fromCalendar: true,
-      };
-    }
-  }
-  return {
-    message: person.message,
+    message: person.message.trim(),
     interruptibility: person.interruptibility,
-    fromCalendar: false,
+    setMs: person.statusSetAt ? Date.parse(person.statusSetAt) : Number.NaN,
+    expiresMs: Number.isFinite(expires) ? expires : null,
   };
+}
+
+function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedStatus {
+  const hand = handSetAt(person, at);
+  const atDefault = hand.message === person.defaultMessage.trim() && hand.interruptibility === person.defaultInterruptibility;
+  // With no timer running, the default is "nothing set by hand", so it never covers a block.
+  let held = hand.message !== "" && (hand.expiresMs !== null ? at < hand.expiresMs : !atDefault);
+  if (held) {
+    held = !spans.some(
+      (span) => span.startMs > hand.setMs && span.startMs <= at && scheduledAt(spans, person.calendarPriority, span.startMs) === span,
+    );
+  }
+  if (held) {
+    return {
+      message: hand.message,
+      interruptibility: hand.interruptibility,
+      source: "status",
+      fromCalendar: false,
+      since: Number.isFinite(hand.setMs) ? new Date(hand.setMs) : null,
+    };
+  }
+  const span = scheduledAt(spans, person.calendarPriority, at);
+  if (span) {
+    return {
+      message: span.title,
+      interruptibility: span.interruptibility,
+      source: span.kind === "calendar" ? "calendar" : "block",
+      fromCalendar: span.kind === "calendar",
+      since: new Date(span.startMs),
+    };
+  }
+  let since = hand.expiresMs !== null && hand.expiresMs <= at ? hand.expiresMs : hand.setMs;
+  if (!Number.isFinite(since) || since > at) since = Number.NEGATIVE_INFINITY;
+  for (const other of spans) {
+    if (other.endMs <= at && other.endMs > since) since = other.endMs;
+  }
+  return {
+    message: person.defaultMessage,
+    interruptibility: person.defaultInterruptibility,
+    source: "default",
+    fromCalendar: false,
+    since: Number.isFinite(since) ? new Date(since) : null,
+  };
+}
+
+/**
+ * What the bar shows at `now`.
+ * A status set by hand shows until its timer runs out or the next block starts, whichever is first.
+ * Otherwise the day plays: the person's blocks and calendar events, then their default in the gaps.
+ */
+export function displayedStatus(person: StatusPerson, now: Date): DisplayedStatus {
+  return statusFrom(person, scheduledSpans(person, now), now.getTime());
 }
 
 export type UpcomingChange = {
@@ -260,99 +327,145 @@ export type UpcomingChange = {
   at: Date;
 };
 
-/**
- * The soonest real change after now.
- * A timed status falls back to that person's default.
- * With calendar follow on, the next Google event today (or the return to the saved status when the current one ends) counts.
- * A block that person added for later today counts. Example blocks never do.
- */
-export function upcomingChange(
-  person: Pick<
-    Person,
-    | "message"
-    | "interruptibility"
-    | "followCalendar"
-    | "events"
-    | "statusExpiresAt"
-    | "defaultMessage"
-    | "defaultInterruptibility"
-  > & {
-    nextMessage?: string | null;
-    nextInterruptibility?: Interruptibility | null;
-    nextAt?: string | null;
-  },
-  now: Date,
-): UpcomingChange | null {
-  const display = displayedStatus(person, now);
+/** The next time the bar will show something else, through the end of tomorrow. */
+export function upcomingChange(person: StatusPerson, now: Date): UpcomingChange | null {
   const nowMs = now.getTime();
+  const spans = scheduledSpans(person, now);
+  const current = statusFrom(person, spans, nowMs);
+  const times = new Set<number>();
+  const add = (ms: number) => {
+    if (Number.isFinite(ms) && ms > nowMs) times.add(ms);
+  };
+  for (const span of spans) {
+    add(span.startMs);
+    add(span.endMs);
+  }
+  if (person.statusExpiresAt) add(Date.parse(person.statusExpiresAt));
   if (person.nextMessage && person.nextAt) {
-    const at = Date.parse(person.nextAt);
-    const message = person.nextMessage.trim();
-    if (message && Number.isFinite(at) && at > nowMs) {
-      return { message, interruptibility: person.nextInterruptibility ?? "busy", at: new Date(at) };
-    }
+    const nextAt = Date.parse(person.nextAt);
+    add(nextAt);
+    if (person.defaultDurationMinutes) add(nextAt + person.defaultDurationMinutes * 60_000);
   }
-  const candidates: UpcomingChange[] = [];
+  for (const at of [...times].sort((a, b) => a - b)) {
+    const then = statusFrom(person, spans, at);
+    const message = then.message.trim();
+    if (!message) continue;
+    if (message === current.message.trim() && then.interruptibility === current.interruptibility) continue;
+    return { message, interruptibility: then.interruptibility, at: new Date(at) };
+  }
+  return null;
+}
+
+/** Blocks from one routine overlap when their times cross, including a block that runs past midnight. */
+export function blocksOverlap(a: Block, b: Block): boolean {
+  const range = (block: Block): [number, number] | null => {
+    const start = parseHm(block.startTime);
+    const end = parseHm(block.endTime);
+    if (start === null || end === null || start === end) return null;
+    return [start, end > start ? end : end + 24 * 60];
+  };
+  const first = range(a);
+  const second = range(b);
+  if (!first || !second) return false;
+  return [-24 * 60, 0, 24 * 60].some((shift) => first[0] < second[1] + shift && second[0] + shift < first[1]);
+}
+
+const WINDOW_START = 7 * 60;
+const WINDOW_END = 21 * 60;
+
+function rowsFor(
+  timed: Array<{
+    span: Span;
+    startMin: number;
+    endMin: number;
+    startClock: number;
+    endClock: number;
+    carried: boolean;
+    nextDay: boolean;
+    overlaps: boolean;
+  }>,
+  nowMin: number | null,
+  current: Span | null,
+): DayRow[] {
+  const sorted = [...timed].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+  let windowStart = WINDOW_START;
+  let windowEnd = WINDOW_END;
+  for (const item of sorted) {
+    windowStart = Math.min(windowStart, item.startMin);
+    windowEnd = Math.max(windowEnd, item.endMin);
+  }
+  const rows: DayRow[] = [];
+  const open = (startMin: number, endMin: number) => {
+    if (endMin - startMin < 10) return;
+    rows.push({ kind: "open", startMin, endMin, now: !current && nowMin !== null && nowMin >= startMin && nowMin < endMin });
+  };
+  let cursor = windowStart;
+  for (const item of sorted) {
+    open(cursor, item.startMin);
+    rows.push({ kind: "block", ...item, now: item.span === current });
+    cursor = Math.max(cursor, item.endMin);
+  }
+  open(cursor, windowEnd);
+  return rows;
+}
+
+/** Today as a list: all-day calendar items, each block and calendar event, and the open time between them. */
+export function dayPlan(person: SchedulePerson, now: Date): DayRow[] {
+  const dayStart = localDay(now, 0).getTime();
+  const dayEnd = localDay(now, 1).getTime();
+  const ymd = localYmd(now);
+  const rows: DayRow[] = [];
+  for (const event of person.events) {
+    if (event.source !== "google" || !event.allDay || !event.date) continue;
+    if (ymd >= event.date && ymd < (event.endDate ?? nextYmd(event.date))) rows.push({ kind: "allday", id: event.id, title: event.title });
+  }
+  const spans = scheduledSpans(person, now);
+  const today = spans.filter((span) => span.endMs > dayStart && span.startMs < dayEnd);
+  const minute = (ms: number) => Math.round((Math.min(Math.max(ms, dayStart), dayEnd) - dayStart) / 60_000);
+  const clock = (ms: number) => new Date(ms).getHours() * 60 + new Date(ms).getMinutes();
+  const timed = today.map((span) => ({
+    span,
+    startMin: minute(span.startMs),
+    endMin: minute(span.endMs),
+    startClock: clock(span.startMs),
+    endClock: clock(span.endMs),
+    carried: span.startMs < dayStart,
+    nextDay: span.endMs > dayEnd,
+    overlaps:
+      span.kind !== "calendar" &&
+      today.some((other) => other !== span && other.kind !== "calendar" && other.startMs < span.endMs && span.startMs < other.endMs),
+  }));
   const nowMin = now.getHours() * 60 + now.getMinutes();
-
-    if (!display.fromCalendar && person.statusExpiresAt) {
-    const at = Date.parse(person.statusExpiresAt);
-    consider(candidates, display, person.defaultMessage, person.defaultInterruptibility, at, nowMs);
-  }
-
-  const today = eventsForLocalDay(person.events, now).filter((event) => event.source !== "example" && !event.allDay);
-  if (person.followCalendar) {
-    const google = today.filter((event) => event.source === "google");
-    const current = google.find((event) => nowMin >= event.startMin && nowMin < event.endMin);
-    const later = google.filter((event) => event.startMin > nowMin).sort((a, b) => a.startMin - b.startMin);
-    if (current) {
-      const continuing = google.find(
-        (event) => event.id !== current.id && event.startMin <= current.endMin && event.endMin > current.endMin,
-      );
-      const at = atMinute(now, current.endMin).getTime();
-      if (continuing) consider(candidates, display, continuing.title, continuing.interruptibility ?? "busy", at, nowMs);
-      else consider(candidates, display, person.message, person.interruptibility, at, nowMs);
-    }
-    const next = later[0];
-    if (next && (!current || next.startMin < current.endMin)) {
-      consider(candidates, display, next.title, next.interruptibility ?? "busy", atMinute(now, next.startMin).getTime(), nowMs);
-    }
-  }
-
-  for (const event of today.filter((event) => event.source === "manual" && event.startMin > nowMin)) {
-    consider(
-      candidates,
-      display,
-      event.title,
-      event.interruptibility ?? person.interruptibility,
-      atMinute(now, event.startMin).getTime(),
-      nowMs,
-    );
-  }
-
-  candidates.sort((a, b) => a.at.getTime() - b.at.getTime());
-  return candidates[0] ?? null;
+  return [...rows, ...rowsFor(timed, nowMin, scheduledAt(spans, person.calendarPriority, now.getTime()))];
 }
 
-function consider(
-  candidates: UpcomingChange[],
-  display: DisplayedStatus,
-  message: string,
-  interruptibility: Interruptibility,
-  at: number,
-  nowMs: number,
-): void {
-  const trimmed = message.trim();
-  if (!trimmed || !Number.isFinite(at) || at <= nowMs) return;
-  if (trimmed === display.message.trim() && interruptibility === display.interruptibility) return;
-  candidates.push({ message: trimmed, interruptibility, at: new Date(at) });
-}
-
-function atMinute(now: Date, minute: number): Date {
-  const at = new Date(now);
-  at.setHours(0, 0, 0, 0);
-  at.setMinutes(minute);
-  return at;
+/** One routine as a list, in the same shape as today's plan. */
+export function routinePlan(blocks: Block[]): DayRow[] {
+  const timed = [];
+  for (const block of blocks) {
+    const startMin = parseHm(block.startTime);
+    const endMin = parseHm(block.endTime);
+    if (startMin === null || endMin === null || startMin === endMin) continue;
+    const nextDay = endMin < startMin;
+    timed.push({
+      span: {
+        id: block.id,
+        title: block.text,
+        interruptibility: block.interruptibility,
+        kind: "routine" as const,
+        startMs: startMin * 60_000,
+        endMs: (nextDay ? endMin + 24 * 60 : endMin) * 60_000,
+      },
+      startMin,
+      endMin: nextDay ? 24 * 60 : endMin,
+      startClock: startMin,
+      endClock: endMin,
+      carried: false,
+      nextDay,
+      overlaps: blocks.some((other) => other !== block && blocksOverlap(block, other)),
+    });
+  }
+  return rowsFor(timed, null, null);
 }
 
 export function occurrencesFromIcs(ics: string, rangeStart: Date, rangeEnd: Date): CalendarOccurrence[] {

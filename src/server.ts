@@ -22,6 +22,7 @@ import {
   cleanText,
   createStore,
   eventField,
+  routinesField,
   jpegBytesFromDataUrl,
   openStore,
   presetField,
@@ -133,7 +134,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
       person.calendarUrl = "";
       person.calendarError = null;
       person.calendarLoadedAt = null;
-      person.followCalendar = false;
       person.events = person.events.filter((event) => event.source !== "google");
     });
     sendJson(res, 200, household);
@@ -191,8 +191,6 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
 function applyPatch(person: StoredPerson, body: unknown): void {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Expected an object");
   const patch = body as Record<string, unknown>;
-  const previousMessage = person.message;
-  const previousInterruptibility = person.interruptibility;
 
   if ("name" in patch) {
     const name = cleanText(patch.name, 40);
@@ -237,12 +235,17 @@ function applyPatch(person: StoredPerson, body: unknown): void {
     if (!Number.isFinite(parsed)) throw new HttpError(400, "Starts at is invalid");
     chosenStart = snapQuarter(new Date(parsed));
   }
-  const statusChanged = person.message !== previousMessage || person.interruptibility !== previousInterruptibility;
-  if (statusChanged) noteStatusChange(person, chosenStart ?? new Date());
-  else if (chosenStart) noteStatusChange(person, chosenStart);
-  if ("followCalendar" in patch) {
-    if (typeof patch.followCalendar !== "boolean") throw new HttpError(400, "followCalendar is invalid");
-    person.followCalendar = patch.followCalendar;
+  // Setting a status by hand restarts its timer, even when the words match what was stored.
+  // The bar may have been showing a block, and this choice now covers it.
+  if ("message" in patch || "interruptibility" in patch || chosenStart) noteStatusChange(person, chosenStart ?? new Date());
+  if ("calendarPriority" in patch) {
+    if (patch.calendarPriority !== "calendar" && patch.calendarPriority !== "blocks") throw new HttpError(400, "calendarPriority is invalid");
+    person.calendarPriority = patch.calendarPriority;
+  }
+  if ("routines" in patch) {
+    const routines = routinesField(patch.routines);
+    if (!routines) throw new HttpError(400, "A block needs words, a start, and an end that differs from the start.");
+    person.routines = routines;
   }
   if ("allowOthersToSetStatus" in patch) {
     if (typeof patch.allowOthersToSetStatus !== "boolean") throw new HttpError(400, "allowOthersToSetStatus is invalid");
@@ -284,11 +287,6 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       return preset;
     });
   }
-  if ("examplesCleared" in patch) {
-    if (typeof patch.examplesCleared !== "boolean") throw new HttpError(400, "examplesCleared is invalid");
-    person.examplesCleared = patch.examplesCleared;
-    if (person.examplesCleared) person.events = person.events.filter((event) => event.source !== "example");
-  }
   if ("events" in patch) {
     if (!Array.isArray(patch.events)) throw new HttpError(400, "Events are invalid");
     const incoming: DayEvent[] = [];
@@ -296,7 +294,6 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       if (item && typeof item === "object" && (item as { source?: unknown }).source === "google") continue;
       const event = eventField(item, false);
       if (!event) throw new HttpError(400, "A day event is invalid");
-      if (person.examplesCleared && event.source === "example") continue;
       incoming.push(event);
     }
     const google = person.events.filter((event) => event.source === "google");
@@ -337,7 +334,7 @@ function assertEditor(req: http.IncomingMessage, personId: string): void {
   }
 }
 
-const STATUS_FIELDS = new Set(["message", "interruptibility", "followCalendar"]);
+const STATUS_FIELDS = new Set(["message", "interruptibility"]);
 
 function viewerId(req: http.IncomingMessage): string | null {
   const session = readSession(req);
@@ -437,7 +434,7 @@ async function handlePhotoPicker(store: Store, id: string, method: string, retur
   await store.setPersonImage(id, bytes);
   const household = await store.update((data) => {
     const current = mustPerson(data, id);
-    current.background = { color: current.background.color, image: "stored", gradient: null };
+    current.background = { color: current.background.color, image: "stored" };
     current.photosPickerSessionId = null;
   });
   return { done: true, household };

@@ -41,12 +41,8 @@ export function applyDueNext(people: StoredPerson[], now: Date): boolean {
     person.message = person.nextMessage;
     person.interruptibility = person.nextInterruptibility ?? person.interruptibility;
     person.statusSetAt = new Date(at).toISOString();
-    const atDefault =
-      person.message === person.defaultMessage && person.interruptibility === person.defaultInterruptibility;
     person.statusExpiresAt =
-      atDefault || person.defaultDurationMinutes == null
-        ? null
-        : new Date(at + person.defaultDurationMinutes * 60_000).toISOString();
+      person.defaultDurationMinutes == null ? null : new Date(at + person.defaultDurationMinutes * 60_000).toISOString();
     person.nextMessage = null;
     person.nextInterruptibility = null;
     person.nextAt = null;
@@ -67,13 +63,14 @@ export function normalizeStatusText(value: string): string {
   return value.replace(/\s+/g, " ").trim().toLowerCase();
 }
 
-/** Stamp when this status started, and when it should fall back to the default. */
+/**
+ * Stamp when this hand-set status started, and when its timer runs out.
+ * The default gets a timer too, so choosing it by hand can cover a block for that long.
+ */
 export function noteStatusChange(person: StoredPerson, now: Date): void {
   person.statusSetAt = now.toISOString();
-  const atDefault =
-    person.message === person.defaultMessage && person.interruptibility === person.defaultInterruptibility;
   const minutes = person.defaultDurationMinutes;
-  if (atDefault || minutes == null || minutes <= 0) {
+  if (minutes == null || minutes <= 0) {
     person.statusExpiresAt = null;
     return;
   }

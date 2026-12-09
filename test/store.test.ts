@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { backgroundField, createStore, selectStoreKind } from "../src/store.ts";
+import { backgroundField, createStore, routinesField, selectStoreKind } from "../src/store.ts";
 
 const dirs: string[] = [];
 
@@ -39,7 +39,9 @@ describe("household file", () => {
       ["Pat", "Sue", "Jon", "Sam"],
     );
     assert.ok(first.people.every((person) => person.showNext));
-    assert.equal(first.people[1]?.events.every((event) => event.source === "example"), true);
+    assert.ok(first.people.every((person) => person.events.length === 0));
+    assert.ok(first.people.every((person) => person.routines.weekday.length === 0 && person.routines.weekend.length === 0));
+    assert.ok(first.people.every((person) => person.calendarPriority === "calendar" && person.defaultDurationMinutes === 60));
     assert.equal(JSON.stringify(first).includes("calendarUrl"), false);
     assert.equal(JSON.stringify(first).includes("googleRefreshToken"), false);
 
@@ -56,23 +58,12 @@ describe("household file", () => {
     assert.equal(reopened.people.find((person) => person.id === "sue")?.message, "Upstairs");
     assert.equal(reopened.revision, updated.revision);
     assert.equal(store.kind, "file");
-    const kept = JSON.parse(fs.readFileSync(file, "utf8")) as {
-      people: Array<{ background: { color: string; image: string | null; gradient: { from: string; to: string } | null } }>;
-    };
+    const kept = JSON.parse(fs.readFileSync(file, "utf8")) as { people: Array<{ background: Record<string, unknown> }> };
     kept.people[0].background = { color: "#1a4a58", image: null, gradient: { from: "#1a4a58", to: "#7eb8c9" } };
     fs.writeFileSync(file, JSON.stringify(kept));
     const preserved = await createStore(file).getPublic();
-    assert.equal(preserved.people[0]?.background.color, "#1a4a58");
-    assert.equal(preserved.people[0]?.background.gradient, null);
-    const plain = backgroundField({ color: "#1A4A58", image: null });
-    assert.deepEqual(plain, { color: "#1a4a58", image: null, gradient: null });
-    const gradient = backgroundField({ color: "#1a4a58", image: null, gradient: { from: "#1A4A58", to: "#E7B3B8" } });
-    assert.deepEqual(gradient, { color: "#1a4a58", image: null, gradient: null });
-    assert.deepEqual(backgroundField({ color: "#1a4a58", image: null, gradient: { from: "red", to: "#ffffff" } }), {
-      color: "#1a4a58",
-      image: null,
-      gradient: null,
-    });
+    assert.deepEqual(preserved.people[0]?.background, { color: "#1a4a58", image: null });
+    assert.deepEqual(backgroundField({ color: "#1A4A58", image: null }), { color: "#1a4a58", image: null });
     await store.update((data) => {
       const sue = data.people.find((person) => person.id === "sue");
       if (!sue) throw new Error("missing Sue");
@@ -90,5 +81,48 @@ describe("household file", () => {
     fs.writeFileSync(file, JSON.stringify(raw));
     const keptDefault = await createStore(file).getPublic();
     assert.equal(keptDefault.people[1]?.showNext, true);
+  });
+});
+
+describe("routines", () => {
+  const working = { id: "w", text: "Working", interruptibility: "busy", startTime: "09:00", endTime: "17:00" };
+
+  it("accepts a day of blocks, including overlaps and a block that runs past midnight", () => {
+    const routines = routinesField({
+      weekday: [working, { ...working, id: "s", text: "Standup", startTime: "10:00", endTime: "10:30" }],
+      weekend: [{ id: "z", text: "Asleep", interruptibility: "dnd", startTime: "22:00", endTime: "06:00" }],
+    });
+    assert.deepEqual(routines?.weekday.map((block) => block.text), ["Working", "Standup"]);
+    assert.equal(routines?.weekend[0]?.endTime, "06:00");
+  });
+
+  it("rejects a block with no words, a bad time, no length, or a repeated id", () => {
+    assert.equal(routinesField({ weekday: [{ ...working, text: " " }], weekend: [] }), null);
+    assert.equal(routinesField({ weekday: [{ ...working, startTime: "25:00" }], weekend: [] }), null);
+    assert.equal(routinesField({ weekday: [{ ...working, endTime: "09:00" }], weekend: [] }), null);
+    assert.equal(routinesField({ weekday: [working, working], weekend: [] }), null);
+    assert.equal(routinesField({ weekday: [working] }), null);
+  });
+
+  it("brings an older record forward with empty routines, a 60 minute timer, and no example blocks", async () => {
+    const file = tempFile();
+    await createStore(file).getPublic();
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { people: Array<Record<string, unknown>> };
+    const old = raw.people[0];
+    delete old.routines;
+    delete old.calendarPriority;
+    old.defaultDurationMinutes = null;
+    old.followCalendar = true;
+    old.examplesCleared = false;
+    old.events = [
+      { id: "e", title: "School run", allDay: false, interruptibility: null, source: "example", date: null, endDate: null, startTime: "08:00", endTime: "08:30", start: null, end: null },
+      { id: "m", title: "Dentist", allDay: false, interruptibility: "busy", source: "manual", date: "2026-12-08", endDate: null, startTime: "14:00", endTime: "15:00", start: null, end: null },
+    ];
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const person = (await createStore(file).getPublic()).people[0];
+    assert.deepEqual(person?.routines, { weekday: [], weekend: [] });
+    assert.equal(person?.calendarPriority, "calendar");
+    assert.equal(person?.defaultDurationMinutes, 60);
+    assert.deepEqual(person?.events.map((event) => event.title), ["Dentist"]);
   });
 });

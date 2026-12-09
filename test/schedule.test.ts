@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-  buildAgenda,
+  blocksOverlap,
+  dayPlan,
   displayedStatus,
+  routinePlan,
   prefersDarkInk,
   upcomingChange,
   isAllowedCalendarRedirect,
@@ -10,24 +12,58 @@ import {
   occurrencesFromIcs,
   zonedWallTimeToUtc,
 } from "../src/schedule.ts";
-import type { DayEvent, Person } from "../src/types.ts";
+import type { StatusPerson } from "../src/schedule.ts";
+import type { Block, DayEvent } from "../src/types.ts";
 
+// A Tuesday.
 const now = new Date(2026, 11, 8, 18, 0, 0);
+const at = (hours: number, minutes = 0, day = 8) => new Date(2026, 11, day, hours, minutes, 0);
 
-function example(id: string, title: string, startTime: string, endTime: string): DayEvent {
+function block(id: string, text: string, startTime: string, endTime: string, interruptibility: Block["interruptibility"] = "busy"): Block {
+  return { id, text, interruptibility, startTime, endTime };
+}
+
+function oneOff(id: string, title: string, startTime: string, endTime: string, date = "2026-12-08"): DayEvent {
+  return { id, title, allDay: false, interruptibility: "busy", source: "manual", date, endDate: null, startTime, endTime, start: null, end: null };
+}
+
+function calendar(id: string, title: string, start: Date, end: Date): DayEvent {
   return {
     id,
     title,
     allDay: false,
-    interruptibility: "busy",
-    source: "example",
+    interruptibility: null,
+    source: "google",
     date: null,
     endDate: null,
-    startTime,
-    endTime,
-    start: null,
-    end: null,
+    startTime: null,
+    endTime: null,
+    start: start.toISOString(),
+    end: end.toISOString(),
   };
+}
+
+function person(overrides: Partial<StatusPerson> = {}): StatusPerson {
+  return {
+    message: "Open",
+    interruptibility: "available",
+    statusSetAt: at(8).toISOString(),
+    statusExpiresAt: null,
+    defaultMessage: "Open",
+    defaultInterruptibility: "available",
+    defaultDurationMinutes: 60,
+    nextMessage: null,
+    nextInterruptibility: null,
+    nextAt: null,
+    events: [],
+    routines: { weekday: [], weekend: [] },
+    calendarPriority: "calendar",
+    ...overrides,
+  };
+}
+
+function handSet(message: string, setAt: Date, expiresAt: Date | null): Partial<StatusPerson> {
+  return { message, interruptibility: "busy", statusSetAt: setAt.toISOString(), statusExpiresAt: expiresAt?.toISOString() ?? null };
 }
 
 describe("bar ink", () => {
@@ -38,173 +74,211 @@ describe("bar ink", () => {
   });
 });
 
-describe("day agenda", () => {
-  it("shows example blocks and the open gap between them", () => {
-    const items = buildAgenda(
-      [example("a", "Client work, door closed", "09:30", "12:00"), example("b", "Calls", "15:00", "16:30")],
-      now,
-    );
+describe("a day of blocks", () => {
+  const workday = person({
+    routines: {
+      weekday: [block("w", "Working", "09:00", "17:00"), block("d", "Dinner", "18:30", "19:30", "available")],
+      weekend: [block("s", "Sleeping in", "07:00", "10:00", "dnd")],
+    },
+  });
+
+  it("plays the weekday routine and shows the default in the gaps", () => {
+    const morning = displayedStatus(workday, at(10));
+    assert.equal(morning.message, "Working");
+    assert.equal(morning.source, "block");
+    assert.equal(morning.since?.getTime(), at(9).getTime());
+
+    const gap = displayedStatus(workday, now);
+    assert.equal(gap.message, "Open");
+    assert.equal(gap.interruptibility, "available");
+    assert.equal(gap.source, "default");
+    assert.equal(gap.since?.getTime(), at(17).getTime());
+
+    const next = upcomingChange(workday, now);
+    assert.equal(next?.message, "Dinner");
+    assert.equal(next?.at.getTime(), at(18, 30).getTime());
+  });
+
+  it("uses the weekend routine on Saturday and Sunday", () => {
+    assert.equal(displayedStatus(workday, at(9, 30, 12)).message, "Sleeping in");
+    assert.equal(displayedStatus(workday, at(9, 30, 13)).message, "Sleeping in");
+    assert.equal(displayedStatus(workday, at(9, 30, 14)).message, "Working");
+  });
+
+  it("adds a block for one date on top of the routine", () => {
+    const withDentist = { ...workday, events: [oneOff("x", "Dentist", "14:00", "15:00")] };
+    assert.equal(displayedStatus(withDentist, at(14, 30)).message, "Dentist");
+    assert.equal(displayedStatus(withDentist, at(15, 30)).message, "Working");
+    assert.equal(displayedStatus(withDentist, at(14, 30, 9)).message, "Working");
+  });
+
+  it("shows the block that started later where two overlap, then returns to the earlier one", () => {
+    const overlapping = person({ routines: { weekday: [block("a", "Project", "09:00", "12:00"), block("b", "Standup", "10:00", "10:30")], weekend: [] } });
+    assert.equal(displayedStatus(overlapping, at(9, 30)).message, "Project");
+    assert.equal(displayedStatus(overlapping, at(10, 15)).message, "Standup");
+    assert.equal(displayedStatus(overlapping, at(11)).message, "Project");
+    const rows = dayPlan(overlapping, at(10, 15));
+    const blocks = rows.filter((row) => row.kind === "block");
     assert.deepEqual(
-      items.map((item) => (item.kind === "open" ? `open ${item.startMin}-${item.endMin}${item.now ? " now" : ""}` : item.event.title)),
-      ["open 420-570", "Client work, door closed", "open 720-900", "Calls", "open 990-1260 now"],
+      blocks.map((row) => (row.kind === "block" ? [row.span.title, row.overlaps, row.now] : null)),
+      [
+        ["Project", true, false],
+        ["Standup", true, true],
+      ],
     );
-    const firstEvent = items.find((item) => item.kind === "event");
-    assert.equal(firstEvent?.kind === "event" && firstEvent.event.source, "example");
   });
 
-  it("does not let sample blocks drive the status", () => {
-    const person = {
-      message: "In the basement office",
-      interruptibility: "busy" as const,
-      followCalendar: true,
-      events: [example("a", "Standup", "17:00", "19:00")],
-    };
-    const display = displayedStatus(person, now);
-    assert.equal(display.fromCalendar, false);
-    assert.equal(display.message, "In the basement office");
+  it("runs a block past midnight when its end is before its start", () => {
+    const sleeper = person({ routines: { weekday: [block("z", "Asleep", "22:00", "06:00", "dnd")], weekend: [] } });
+    assert.equal(displayedStatus(sleeper, at(23)).message, "Asleep");
+    assert.equal(displayedStatus(sleeper, at(2, 0, 9)).message, "Asleep");
+    assert.equal(displayedStatus(sleeper, at(7, 0, 9)).message, "Open");
+    const rows = dayPlan(sleeper, at(2, 0, 9)).filter((row) => row.kind === "block");
+    assert.deepEqual(
+      rows.map((row) => (row.kind === "block" ? [row.startMin, row.endMin, row.carried, row.nextDay, row.now] : null)),
+      [
+        [0, 360, true, false, true],
+        [1320, 1440, false, true, false],
+      ],
+    );
   });
 
-  it("shows a loaded calendar event only when follow is on", () => {
-    const events: DayEvent[] = [
-      {
-        id: "g1",
-        title: "Budget",
-        allDay: false,
-        interruptibility: null,
-        source: "google",
-        date: null,
-        endDate: null,
-        startTime: null,
-        endTime: null,
-        start: new Date(2026, 11, 8, 17, 30).toISOString(),
-        end: new Date(2026, 11, 8, 18, 30).toISOString(),
-      },
-    ];
-    const base: Pick<Person, "message" | "interruptibility" | "followCalendar" | "events"> = {
-      message: "At my desk",
-      interruptibility: "available",
-      followCalendar: false,
-      events,
-    };
-    assert.equal(displayedStatus(base, now).message, "At my desk");
-    assert.equal(displayedStatus({ ...base, followCalendar: true }, now).message, "Budget");
-    assert.equal(displayedStatus({ ...base, followCalendar: true }, now).interruptibility, "busy");
+  it("lists today with the open time between blocks", () => {
+    const rows = dayPlan(workday, now);
+    assert.deepEqual(
+      rows.map((row) => (row.kind === "open" ? `open ${row.startMin}-${row.endMin}${row.now ? " now" : ""}` : row.kind === "block" ? row.span.title : row.title)),
+      ["open 420-540", "Working", "open 1020-1110 now", "Dinner", "open 1170-1260"],
+    );
   });
 
-  it("picks the soonest real next change and ignores example blocks", () => {
-    const base = {
-      message: "On a call",
-      interruptibility: "busy" as const,
-      followCalendar: false,
-      events: [example("a", "Standup", "19:00", "19:30")],
-      statusExpiresAt: new Date(2026, 11, 8, 19, 0).toISOString(),
-      defaultMessage: "Open",
-      defaultInterruptibility: "available" as const,
+  it("lists a routine the same way and marks blocks that overlap", () => {
+    const rows = routinePlan([block("b", "Calls", "15:00", "16:30"), block("a", "Client work", "09:30", "12:00"), block("c", "Email", "16:00", "17:00")]);
+    assert.deepEqual(
+      rows.map((row) => (row.kind === "open" ? `open ${row.startMin}-${row.endMin}` : row.kind === "block" ? `${row.span.title}${row.overlaps ? " overlaps" : ""}` : "")),
+      ["open 420-570", "Client work", "open 720-900", "Calls overlaps", "Email overlaps", "open 1020-1260"],
+    );
+    assert.equal(blocksOverlap(block("n", "Asleep", "22:00", "06:00"), block("m", "Run", "05:30", "06:30")), true);
+    assert.equal(blocksOverlap(block("n", "Asleep", "22:00", "06:00"), block("m", "Run", "06:00", "07:00")), false);
+  });
+});
+
+describe("calendar and blocks", () => {
+  const both = person({
+    routines: { weekday: [block("w", "Working", "09:00", "17:00")], weekend: [] },
+    events: [calendar("g", "Budget", at(10), at(11)), calendar("h", "School play", at(17, 30), at(18, 30))],
+  });
+
+  it("shows the calendar event over a block when the calendar wins", () => {
+    const during = displayedStatus(both, at(10, 30));
+    assert.equal(during.message, "Budget");
+    assert.equal(during.interruptibility, "busy");
+    assert.equal(during.fromCalendar, true);
+    assert.equal(displayedStatus(both, at(11, 30)).message, "Working");
+  });
+
+  it("shows the block over a calendar event when the person's blocks win", () => {
+    const mine = { ...both, calendarPriority: "blocks" as const };
+    assert.equal(displayedStatus(mine, at(10, 30)).message, "Working");
+    // The calendar still shows where the blocks leave a gap.
+    assert.equal(displayedStatus(mine, now).message, "School play");
+  });
+
+  it("lists all-day calendar items without letting them take the bar", () => {
+    const allDay: DayEvent = {
+      id: "ad",
+      title: "Trash day",
+      allDay: true,
+      interruptibility: null,
+      source: "google",
+      date: "2026-12-08",
+      endDate: "2026-12-09",
+      startTime: null,
+      endTime: null,
+      start: null,
+      end: null,
     };
-    const fallback = upcomingChange(base, now);
-    assert.equal(fallback?.message, "Open");
-    assert.equal(fallback?.interruptibility, "available");
-    assert.equal(fallback?.at.toISOString(), new Date(2026, 11, 8, 19, 0).toISOString());
+    const withAllDay = person({ events: [allDay] });
+    assert.equal(displayedStatus(withAllDay, now).message, "Open");
+    assert.deepEqual(dayPlan(withAllDay, now)[0], { kind: "allday", id: "ad", title: "Trash day" });
+  });
+});
 
-    const manual = upcomingChange(
-      {
-        ...base,
-        statusExpiresAt: null,
-        events: [
-          example("a", "Standup", "19:00", "19:30"),
-          {
-            id: "m1",
-            title: "Dinner",
-            allDay: false,
-            interruptibility: "available",
-            source: "manual",
-            date: "2026-12-08",
-            endDate: null,
-            startTime: "18:30",
-            endTime: "19:30",
-            start: null,
-            end: null,
-          },
-        ],
-      },
-      now,
-    );
-    assert.equal(manual?.message, "Dinner");
-    assert.equal(manual?.at.getHours(), 18);
-    assert.equal(manual?.at.getMinutes(), 30);
+describe("a status set by hand", () => {
+  const dinner = { weekday: [block("d", "Dinner", "18:30", "19:30", "available")], weekend: [] };
 
-    const googleLater = upcomingChange(
-      {
-        ...base,
-        statusExpiresAt: null,
-        followCalendar: true,
-        message: "At my desk",
-        interruptibility: "available",
-        events: [
-          {
-            id: "g1",
-            title: "Budget",
-            allDay: false,
-            interruptibility: null,
-            source: "google",
-            date: null,
-            endDate: null,
-            startTime: null,
-            endTime: null,
-            start: new Date(2026, 11, 8, 19, 15).toISOString(),
-            end: new Date(2026, 11, 8, 20, 0).toISOString(),
-          },
-        ],
-      },
-      now,
-    );
-    assert.equal(googleLater?.message, "Budget");
-    assert.equal(
-      upcomingChange({ ...base, statusExpiresAt: null, followCalendar: false, events: googleLater ? base.events : [] }, now),
-      null,
-    );
-    const ignored = upcomingChange(
-      {
-        message: "At my desk",
-        interruptibility: "available" as const,
-        followCalendar: false,
-        events: [
-          {
-            id: "g1",
-            title: "Budget",
-            allDay: false,
-            interruptibility: null,
-            source: "google" as const,
-            date: null,
-            endDate: null,
-            startTime: null,
-            endTime: null,
-            start: new Date(2026, 11, 8, 19, 15).toISOString(),
-            end: new Date(2026, 11, 8, 20, 0).toISOString(),
-          },
-        ],
-        statusExpiresAt: null,
-        defaultMessage: "Open",
-        defaultInterruptibility: "available" as const,
-      },
-      now,
-    );
-    assert.equal(ignored, null);
-    assert.equal(upcomingChange({ ...base, statusExpiresAt: null, events: [] }, now), null);
-    const planned = upcomingChange(
-      {
-        ...base,
-        statusExpiresAt: null,
-        events: [],
-        nextMessage: "Asleep",
-        nextInterruptibility: "dnd",
-        nextAt: new Date(2026, 11, 8, 22, 30).toISOString(),
-      },
-      now,
-    );
-    assert.equal(planned?.message, "Asleep");
-    assert.equal(planned?.interruptibility, "dnd");
-    assert.equal(planned?.at.getHours(), 22);
+  it("shows until its timer runs out", () => {
+    const onCall = person(handSet("On a call", at(17, 50), at(18, 50)));
+    const shown = displayedStatus(onCall, now);
+    assert.equal(shown.message, "On a call");
+    assert.equal(shown.source, "status");
+    assert.equal(shown.since?.getTime(), at(17, 50).getTime());
+    const next = upcomingChange(onCall, now);
+    assert.equal(next?.message, "Open");
+    assert.equal(next?.at.getTime(), at(18, 50).getTime());
+    assert.equal(displayedStatus(onCall, at(18, 55)).message, "Open");
+  });
+
+  it("ends early when the next block starts", () => {
+    const onCall = person({ ...handSet("On a call", at(17, 50), at(18, 50)), routines: dinner });
+    assert.equal(displayedStatus(onCall, now).message, "On a call");
+    const next = upcomingChange(onCall, now);
+    assert.equal(next?.message, "Dinner");
+    assert.equal(next?.at.getTime(), at(18, 30).getTime());
+    assert.equal(displayedStatus(onCall, at(18, 40)).message, "Dinner");
+  });
+
+  it("covers a block that is already running, which comes back when the timer ends", () => {
+    const working = { weekday: [block("w", "Working", "09:00", "19:00")], weekend: [] };
+    const onCall = person({ ...handSet("On a call", at(17, 50), at(18, 50)), routines: working });
+    assert.equal(displayedStatus(onCall, now).message, "On a call");
+    assert.equal(upcomingChange(onCall, now)?.message, "Working");
+    assert.equal(displayedStatus(onCall, at(18, 55)).message, "Working");
+  });
+
+  it("waits for the next block when there is no timer", () => {
+    const out = person({ ...handSet("Out", at(12), null), defaultDurationMinutes: null, routines: dinner });
+    assert.equal(displayedStatus(out, now).message, "Out");
+    assert.equal(upcomingChange(out, now)?.message, "Dinner");
+    assert.equal(displayedStatus(out, at(20)).message, "Open");
+  });
+
+  it("lets the default cover a block only while a timer is running", () => {
+    const working = { weekday: [block("w", "Working", "09:00", "19:00")], weekend: [] };
+    const open = { message: "Open", interruptibility: "available" as const, statusSetAt: at(17, 50).toISOString() };
+    assert.equal(displayedStatus(person({ ...open, statusExpiresAt: at(18, 50).toISOString(), routines: working }), now).message, "Open");
+    assert.equal(displayedStatus(person({ ...open, statusExpiresAt: null, routines: working }), now).message, "Working");
+  });
+
+  it("is not ended by a block that loses to the calendar", () => {
+    const busy = person({
+      ...handSet("On a call", at(17, 50), at(18, 50)),
+      routines: { weekday: [block("e", "Email", "18:10", "18:40")], weekend: [] },
+      events: [calendar("g", "School play", at(17), at(19))],
+    });
+    assert.equal(displayedStatus(busy, at(18, 20)).message, "On a call");
+    assert.equal(displayedStatus({ ...busy, calendarPriority: "blocks" }, at(18, 20)).message, "Email");
+  });
+
+  it("counts a planned Next once its time has come", () => {
+    const planned = person({
+      ...handSet("On a call", at(17, 50), null),
+      defaultDurationMinutes: 60,
+      nextMessage: "Asleep",
+      nextInterruptibility: "dnd",
+      nextAt: at(22, 30).toISOString(),
+    });
+    const next = upcomingChange(planned, now);
+    assert.equal(next?.message, "Asleep");
+    assert.equal(next?.interruptibility, "dnd");
+    assert.equal(next?.at.getTime(), at(22, 30).getTime());
+    const later = displayedStatus(planned, at(22, 45));
+    assert.equal(later.message, "Asleep");
+    assert.equal(later.source, "status");
+    assert.equal(displayedStatus(planned, at(23, 45)).message, "Open");
+  });
+
+  it("has nothing next on an empty day", () => {
+    assert.equal(upcomingChange(person(), now), null);
   });
 });
 

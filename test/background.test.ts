@@ -7,8 +7,8 @@ import { overrideShowsDot, sameBackground, viewerBackgroundScope } from "../src/
 import { createStore } from "../src/store.ts";
 import type { Background } from "../src/types.ts";
 
-const sea: Background = { color: "#3ea2b1", image: null, gradient: null };
-const sky: Background = { color: "#5e9bc9", image: null, gradient: null };
+const sea: Background = { color: "#3ea2b1", image: null };
+const sky: Background = { color: "#5e9bc9", image: null };
 
 describe("viewer background override", () => {
   it("shows a dot only when someone else's override is different", () => {
@@ -17,13 +17,6 @@ describe("viewer background override", () => {
     assert.equal(overrideShowsDot(sea, { ...sky }, false), true);
     assert.equal(overrideShowsDot(sea, sky, true), false);
     assert.equal(sameBackground({ ...sea, color: "#3EA2B1" }, sea), true);
-    assert.equal(
-      sameBackground(
-        { color: "#3ea2b1", image: null, gradient: { from: "#41a2b0", to: "#aad3d7" } },
-        { color: "#3ea2b1", image: null, gradient: { from: "#41A2B0", to: "#AAD3D7" } },
-      ),
-      true,
-    );
   });
 
   it("keeps a Google account's override off the shared background and off other accounts", () => {

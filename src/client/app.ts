@@ -1,6 +1,7 @@
 import { overrideShowsDot, viewerBackgroundScope } from "../background.ts";
 import { applyPersonOrder, normalizeOrder } from "../order.ts";
-import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk, upcomingChange } from "../schedule.ts";
+import { dayPlan, displayedStatus, formatMinutes, localYmd, parseHm, prefersDarkInk, routineFor, routinePlan, upcomingChange } from "../schedule.ts";
+import type { DayRow } from "../schedule.ts";
 import { normalizeStatusText } from "../status.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
 import type { Background, DayEvent, Household, Interruptibility, Person } from "../types.ts";
@@ -17,6 +18,14 @@ const INTERRUPT: Record<Interruptibility, { label: string; short: string }> = {
   dnd: { label: "Do not disturb", short: "DND" },
 };
 
+type DayList = "today" | "weekday" | "weekend";
+
+const DAY_LISTS: Array<[DayList, string]> = [
+  ["today", "Today"],
+  ["weekday", "Weekdays"],
+  ["weekend", "Weekends"],
+];
+
 type DevicePrefs = {
   vibrate: boolean;
   hour12: boolean | null;
@@ -30,6 +39,12 @@ let pending: Household | null = null;
 let expandedId: string | null = null;
 let editingPresets = false;
 let editingEventId: string | null = null;
+/** Which list the day editor shows: today, or one of the two routines. */
+let dayTab: DayList = "today";
+/** Folds the person opened, so they stay open when the panel is drawn again. */
+const openFolds = new Set<string>();
+/** What the bars showed when they were last drawn. */
+let shownSig = "";
 let banner: string | null = null;
 let offline = false;
 let loadError: string | null = null;
@@ -92,7 +107,22 @@ app.addEventListener("submit", onSubmit);
 app.addEventListener("focusout", () => {
   if (!rendering) flushDebounce();
 });
+app.addEventListener(
+  "toggle",
+  (event) => {
+    const fold = event.target;
+    if (!(fold instanceof HTMLDetailsElement) || !fold.isConnected || !fold.dataset.fold) return;
+    if (fold.open) openFolds.add(fold.dataset.fold);
+    else openFolds.delete(fold.dataset.fold);
+  },
+  true,
+);
 document.addEventListener("keydown", onKeyDown);
+// The day plays on its own: redraw when a block starts or ends, or a timer runs out.
+window.setInterval(playDay, 20_000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) playDay();
+});
 app.addEventListener("pointerdown", onPointerDown);
 app.addEventListener("pointermove", onPointerMove);
 app.addEventListener("pointerup", onPointerUp);
@@ -428,6 +458,24 @@ function shouldDeferRender(): boolean {
   return false;
 }
 
+function boardSig(household: Household): string {
+  const now = new Date();
+  return household.people
+    .map((person) => {
+      const display = displayedStatus(person, now);
+      const next = upcomingChange(person, now);
+      return [person.id, display.message, display.interruptibility, display.since?.getTime() ?? "", next?.message ?? "", next?.at.getTime() ?? ""].join("\u001f");
+    })
+    .join("\u001e");
+}
+
+function playDay(): void {
+  if (!state || boardLocked()) return;
+  // An open editor is left alone. It is drawn fresh when it closes.
+  if (expandedId || statusEditId || editingOrder || holdPointer !== null || shouldDeferRender()) return;
+  if (boardSig(state) !== shownSig) render();
+}
+
 function render(): void {
   if (!app) return;
   rendering = true;
@@ -439,6 +487,7 @@ function render(): void {
     }
     const scroll = document.querySelector<HTMLElement>(".panel")?.scrollTop ?? 0;
     app.innerHTML = view();
+    shownSig = state ? boardSig(state) : "";
     const panel = document.querySelector<HTMLElement>(".panel");
     if (panel) panel.scrollTop = scroll;
   } finally {
@@ -544,7 +593,7 @@ function personBar(person: Person): string {
   const painted = { ...person, background };
   const ink = barInk(painted);
   const message = display.message.trim();
-  const since = person.statusSetAt ? formatSince(person.statusSetAt, hour12) : "";
+  const since = display.since ? formatSince(display.since.toISOString(), hour12) : "";
   const dot = overrideShowsDot(person.background, viewerBackgrounds[person.id], session.personId === person.id);
   const nextInk = nextInkOf(painted);
   const showNext = person.showNext !== false;
@@ -600,9 +649,11 @@ function panelHtml(person: Person, now: Date): string {
       ${closeButton("collapse")}
     </div>
     ${
-      display.fromCalendar
+      display.source === "calendar"
         ? `<p class="note">The bar is showing “${esc(display.message)}” from the calendar until that event ends.</p>`
-        : ""
+        : display.source === "block"
+          ? `<p class="note">The bar is showing “${esc(display.message)}” from your day until that block ends.</p>`
+          : ""
     }
     <div class="status-pair">
       <section class="status-col" data-side="now">
@@ -624,26 +675,25 @@ function panelHtml(person: Person, now: Date): string {
     <h3 class="section-label">Color</h3>
     ${backgroundControls(person.background, "shared", { google: person.hasPhotos, picking: pickerPersonId === person.id && !pickerOverrideFor })}
     ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}. <button class="linkish" type="button" data-action="disconnect-google">Disconnect</button></p>` : ""}
-    <details class="fold">
+    <details class="fold" ${foldOpen("day")}>
+      <summary>My day</summary>
+      ${dayHtml(person, now, hour12)}
+    </details>
+    <details class="fold" ${foldOpen("calendar")}>
       <summary>Calendar</summary>
-      <div class="day-head">
-        <h3>Today</h3>
-        <p class="day-title">${esc(dayLabel(now))}</p>
-      </div>
-      ${agendaHtml(person, now, hour12)}
-      ${addForm(now)}
       ${calendarHtml(person, hour12)}
     </details>
-    <details class="fold" ${editingPresets ? "open" : ""}>
+    <details class="fold" data-fold="default" ${editingPresets || openFolds.has("default") ? "open" : ""}>
       <summary>Default status</summary>
+      <p class="hint">Shown whenever nothing else is on your day.</p>
       <label class="field">Message
         <input data-field="default-message" type="text" maxlength="140" value="${esc(person.defaultMessage)}" placeholder="Open">
       </label>
       ${interruptPicks("default-interrupt", person.defaultInterruptibility, "Default availability")}
       <label class="field">Revert after minutes
-        <input data-field="default-duration" type="number" min="1" max="10080" inputmode="numeric" placeholder="Blank keeps the status" value="${person.defaultDurationMinutes ?? ""}">
+        <input data-field="default-duration" type="number" min="1" max="10080" inputmode="numeric" placeholder="Blank waits for the next block" value="${person.defaultDurationMinutes ?? ""}">
       </label>
-      <p class="hint">After this many minutes the status returns to the default. Blank means it stays.</p>
+      <p class="hint">A status you set by hand ends after this many minutes, or when your next block starts, whichever comes first. Blank means it stays until the next block.</p>
       ${presetsHtml(person)}
     </details>
     <div class="foot">
@@ -663,26 +713,35 @@ function statusEditorHint(): string {
   return `<p class="hint">Changes save as you go. Escape closes this.</p>`;
 }
 
-/** Presets, status, availability, start time, and Clear. Shared by the full editor and both popups. */
-function statusFields(person: Person, side: "now" | "next", presetAction: string): string {
+/**
+ * Presets, status, availability, start time, and Clear. Shared by the full editor, both popups, and other people's panels.
+ * Other people may only set the words and the availability, so `own` false leaves out the rest.
+ */
+function statusFields(person: Person, side: "now" | "next", presetAction: string, own = true): string {
   const next = side === "next";
-  const message = next ? (person.nextMessage ?? "") : person.message;
-  const interrupt = next ? (person.nextInterruptibility ?? "available") : person.interruptibility;
-  const current = next ? (person.nextMessage ? { message: person.nextMessage, interruptibility: interrupt } : null) : { message: person.message, interruptibility: person.interruptibility };
-  const timeValue = next ? (quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt)) : nowStartValue(person.statusSetAt);
+  // Now starts from what the bar shows, which may be a block or the default rather than a status set by hand.
+  const shown = displayedStatus(person, new Date());
+  const message = next ? (person.nextMessage ?? "") : shown.message.trim();
+  const interrupt = next ? (person.nextInterruptibility ?? "available") : shown.interruptibility;
+  const current = next ? (person.nextMessage ? { message: person.nextMessage, interruptibility: interrupt } : null) : { message, interruptibility: interrupt };
+  const timeValue = next ? (quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt)) : nowStartValue(shown.since?.toISOString() ?? null);
   return `<div class="chips">
       ${presetChoices(person, presetAction, current)}
-      ${presetAdder()}
+      ${own ? presetAdder() : ""}
     </div>
     <label class="field">Status
-      <input data-field="${next ? "next-message" : "message"}" type="text" maxlength="140" value="${esc(message)}" placeholder="${next ? "What comes next?" : "What are you doing?"}">
+      <input data-field="${next ? "next-message" : "message"}" type="text" maxlength="140" ${next ? "" : `data-saved="${esc(message)}" data-saved-interrupt="${interrupt}"`} value="${esc(message)}" placeholder="${next ? "What comes next?" : "What are you doing?"}">
     </label>
     <div class="picks">
       ${interruptPicksInner(next ? "choose-next-interrupt" : "choose-now-interrupt", interrupt)}
     </div>
-    <label class="field">Starts at
+    ${
+      own
+        ? `<label class="field">Starts at
       <input data-field="${next ? "next-time" : "now-time"}" type="time" step="900" ${next ? "" : `data-saved="${esc(timeValue)}"`} value="${esc(timeValue)}">
-    </label>
+    </label>`
+        : ""
+    }
     ${next && person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear</button>` : ""}`;
 }
 
@@ -825,31 +884,54 @@ function latestPerson(person: Person): Person {
   return state?.people.find((item) => item.id === person.id) ?? person;
 }
 
-function writeNow(person: Person, raw: string, interruptibility: Interruptibility | null, timeField: HTMLInputElement | null = null): void {
+/**
+ * A status set by hand, with the stamps the server will give it, so the bar shows it before the save returns.
+ */
+function handSet(person: Person, message: string, interruptibility: Interruptibility, startIso: string | null = null): Partial<Person> {
+  const at = startIso ? Date.parse(startIso) : Date.now();
+  const minutes = person.defaultDurationMinutes;
+  return {
+    message,
+    interruptibility,
+    statusSetAt: new Date(at).toISOString(),
+    statusExpiresAt: minutes ? new Date(at + minutes * 60_000).toISOString() : null,
+  };
+}
+
+function writeNow(
+  person: Person,
+  messageField: HTMLInputElement | HTMLTextAreaElement,
+  interruptibility: Interruptibility | null,
+  timeField: HTMLInputElement | null = null,
+): void {
   const latest = latestPerson(person);
-  const message = raw.replace(/\s+/g, " ").trim().slice(0, 140);
-  const interrupt = interruptibility ?? latest.interruptibility;
+  const shown = displayedStatus(latest, new Date());
+  const message = messageField.value.replace(/\s+/g, " ").trim().slice(0, 140);
+  const interrupt = interruptibility ?? shown.interruptibility;
   if (timeField) snapTimeField(timeField);
   const snapped = timeField ? quarterClock(timeField.value) : null;
   const timeChanged = Boolean(timeField && snapped && snapped !== (timeField.dataset.saved ?? ""));
-  if (!timeChanged && message === latest.message && interrupt === latest.interruptibility) return;
-  const statusSetAt = timeChanged && snapped ? nowTimeToIso(snapped, latest.statusSetAt) : null;
+  // Only what the person changed is a status set by hand. The day may have moved on under an untouched editor.
+  const touched = message !== (messageField.dataset.saved ?? "") || interrupt !== messageField.dataset.savedInterrupt;
+  if (!timeChanged && !touched) return;
+  if (!timeChanged && message === shown.message.trim() && interrupt === shown.interruptibility) return;
+  // Clearing the words hands the bar back to the day.
+  if (!message && shown.source !== "status") return;
+  const statusSetAt = timeChanged && snapped ? nowTimeToIso(snapped, shown.since?.toISOString() ?? null) : null;
   if (timeField && snapped) timeField.dataset.saved = snapped;
+  messageField.dataset.saved = message;
+  messageField.dataset.savedInterrupt = interrupt;
   const presets = asleepPreset(latest, message.toLowerCase() === "asleep");
   savePatch(
     latest.id,
     {
       message,
       interruptibility: interrupt,
-      followCalendar: false,
       ...(statusSetAt ? { statusSetAt } : {}),
       ...(presets ? { presets } : {}),
     },
     {
-      message,
-      interruptibility: interrupt,
-      followCalendar: false,
-      ...(statusSetAt ? { statusSetAt } : {}),
+      ...handSet(latest, message, interrupt, statusSetAt),
       ...(presets ? { presets } : {}),
     },
     false,
@@ -885,7 +967,7 @@ function persistStatusSides(person: Person, root: HTMLElement, closing: boolean)
   const nowRoot = root.querySelector<HTMLElement>('[data-side="now"]');
   const messageInput = nowRoot?.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field="message"]');
   const nowTime = nowRoot?.querySelector<HTMLInputElement>('[data-field="now-time"]');
-  if (nowRoot && messageInput) writeNow(person, messageInput.value, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime);
+  if (nowRoot && messageInput) writeNow(person, messageInput, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime);
   const nextRoot = root.querySelector<HTMLElement>('[data-side="next"]');
   const nextMessage = nextRoot?.querySelector<HTMLInputElement>('[data-field="next-message"]');
   if (nextRoot && nextMessage) {
@@ -1001,6 +1083,8 @@ function dismissConfig(): void {
   expandedId = null;
   editingPresets = false;
   editingEventId = null;
+  dayTab = "today";
+  openFolds.clear();
   render();
 }
 
@@ -1049,8 +1133,8 @@ function saveChosenStatus(person: Person, message: string, interruptibility: Int
   statusEditId = null;
   savePatch(
     person.id,
-    { message: trimmed, interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
-    { message: trimmed, interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
+    { message: trimmed, interruptibility, ...(presets ? { presets } : {}) },
+    { ...handSet(person, trimmed, interruptibility), ...(presets ? { presets } : {}) },
   );
   showBanner("Saved");
 }
@@ -1086,7 +1170,8 @@ function choiceFromChip(person: Person, target: HTMLElement): { message: string;
 }
 
 function asleepPreset(person: Person, addAsleep: boolean): Person["presets"] | null {
-  if (!addAsleep || hasAsleep(person) || person.presets.length >= 8) return null;
+  // Presets belong to the person. Someone setting another person's status leaves them alone.
+  if (!addAsleep || !isSelf(person) || hasAsleep(person) || person.presets.length >= 8) return null;
   return [...person.presets, { id: uid(), ...ASLEEP }];
 }
 
@@ -1096,25 +1181,11 @@ function othersStatusPanel(person: Person, now: Date): string {
       <p class="day-title">${esc(person.name)}</p>
       ${closeButton("collapse")}
     </div>
-    <label class="field">Status
-      <textarea data-field="message" rows="2" maxlength="140">${esc(person.message)}</textarea>
-    </label>
-    <div class="picks" role="radiogroup" aria-label="Interruptibility">
-      ${INTERRUPT_ORDER.map((key) => {
-        const selected = person.interruptibility === key;
-        return `<button class="pick" type="button" data-action="pick-interrupt" data-value="${key}" role="radio" aria-checked="${selected ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
-      }).join("")}
+    <div class="status-fields" data-side="now">
+      ${statusFields(person, "now", "apply-preset", false)}
     </div>
-    <div class="chips">
-      ${person.presets
-        .map(
-          (preset) =>
-            `<button class="chip" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.text)}</button>`,
-        )
-        .join("")}
-    </div>
-    <p class="hint">${esc(person.name)} allows other people to set this status.</p>
-    ${agendaHtml(person, now, effectiveHour12(), true)}
+    <p class="hint">${esc(person.name)} allows other people to set this status. It lasts until their timer runs out or their next block starts.</p>
+    ${othersDayHtml(person, now)}
     ${overrideBackgroundHtml(person)}
   </div>`;
 }
@@ -1124,7 +1195,7 @@ function readOnlyPanel(person: Person, now: Date): string {
   return `<div class="panel" role="dialog" aria-modal="true" aria-label="${esc(display.message || "Status")}">
     <div class="dialog-bar"><p class="day-title">${esc(display.message || "No status")}</p>${closeButton("collapse")}</div>
     <p class="meta">${esc(INTERRUPT[display.interruptibility].label)}</p>
-    ${agendaHtml(person, now, effectiveHour12(), true)}
+    ${othersDayHtml(person, now)}
     <p class="hint">${esc(person.name)} doesn't allow other people to set their status.</p>
     ${overrideBackgroundHtml(person)}
   </div>`;
@@ -1185,11 +1256,12 @@ function presetsHtml(person: Person): string {
         )
         .join("")}`;
   }
+  const shown = displayedStatus(person, new Date());
   return `<div class="row-head"><h3>Presets</h3><button class="text-btn" type="button" data-action="edit-presets">Edit</button></div>
     <div class="chips">
       ${person.presets
         .map((preset) => {
-          const active = preset.id === selectedPresetId(person.presets, { message: person.message, interruptibility: person.interruptibility });
+          const active = preset.id === selectedPresetId(person.presets, shown);
           return `<button class="chip${active ? " active" : ""}" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.text)}</button>`;
         })
         .join("")}
@@ -1197,127 +1269,184 @@ function presetsHtml(person: Person): string {
     </div>`;
 }
 
-function agendaHtml(person: Person, now: Date, hour12: boolean, readOnly = false): string {
-  const items = buildAgenda(person.events, now);
-  const notes = [
-    person.events.some((event) => event.source === "example") ? "Example blocks are sample data, not a calendar." : "",
-    person.hasCalendar && person.events.some((event) => event.source === "google")
-      ? "Calendar blocks are from this person's Google account. They load when you open the page or tap Refresh."
-      : person.events.some((event) => event.source === "google")
-        ? "Calendar blocks came from the link saved on the server."
-        : "",
-  ].filter(Boolean);
-  if (items.length === 0) return `<p class="empty">Nothing on the day yet. Add a block, or connect a calendar.</p>`;
-  return `${notes.map((note) => `<p class="note">${esc(note)}</p>`).join("")}
-    <ol class="agenda">
-      ${items
-        .map((item) => {
-          if (item.kind === "open") return openRow(item.startMin, item.endMin, item.now, hour12);
-          if (item.kind === "allday") return eventRow(item.event, true, hour12, readOnly);
-          return eventRow(item.event, item.now, hour12, readOnly);
+function foldOpen(key: string): string {
+  return `data-fold="${key}"${openFolds.has(key) ? " open" : ""}`;
+}
+
+/** The person's own day: today as it will play, and the two routines behind it. */
+function dayHtml(person: Person, now: Date, hour12: boolean): string {
+  const tabs = DAY_LISTS.map(
+    ([key, label]) =>
+      `<button type="button" data-action="day-tab" data-value="${key}" aria-pressed="${dayTab === key ? "true" : "false"}">${label}</button>`,
+  ).join("");
+  const today = dayTab === "today";
+  const routine = routineFor(now) === "weekend" ? "weekend" : "weekday";
+  return `<div class="mini-picks" role="group" aria-label="Which day">${tabs}</div>
+    <div class="day-head">
+      <h3>${today ? "Today" : dayTab === "weekday" ? "Every weekday" : "Every weekend day"}</h3>
+      <p class="day-title">${esc(today ? dayLabel(now) : dayTab === "weekday" ? "Monday to Friday" : "Saturday and Sunday")}</p>
+    </div>
+    <p class="note">${
+      today
+        ? `Today plays your ${routine} blocks, blocks you add for today only, and your calendar. The gaps show your default status.`
+        : "These blocks repeat. The gaps show your default status."
+    }</p>
+    ${planHtml(person, dayTab === "today" ? dayPlan(person, now) : routinePlan(person.routines[dayTab]), hour12, dayTab, now)}
+    ${addForm(person, now)}`;
+}
+
+/** Someone else's day. The same list, with nothing to edit. */
+function othersDayHtml(person: Person, now: Date): string {
+  return `<div class="day-head">
+      <h3>Today</h3>
+      <p class="day-title">${esc(dayLabel(now))}</p>
+    </div>
+    ${planHtml(person, dayPlan(person, now), effectiveHour12(), null, now)}`;
+}
+
+/** `list` is the tab being edited. Null draws the read-only list. */
+function planHtml(person: Person, rows: DayRow[], hour12: boolean, list: DayList | null, now: Date): string {
+  if (!rows.some((row) => row.kind !== "open")) {
+    return `<p class="empty">${list ? "Nothing here yet. Add a block below." : "Nothing planned today."}</p>`;
+  }
+  // A status set by hand covers the plan, so no row is "now" until it ends.
+  const showNow = list !== "weekday" && list !== "weekend" && displayedStatus(person, now).source !== "status";
+  const overlap = list !== null && rows.some((row) => row.kind === "block" && row.overlaps);
+  return `<ol class="agenda">
+      ${rows
+        .map((row) => {
+          if (row.kind === "allday") return allDayRow(row.title);
+          if (row.kind === "open") return openRow(person, row.startMin, row.endMin, showNow && row.now, hour12);
+          return blockRow(person, row, hour12, list, showNow && row.now);
         })
         .join("")}
     </ol>
-    ${
-      !readOnly && person.events.some((event) => event.source === "example")
-        ? `<button class="linkish" type="button" data-action="clear-examples">Clear example blocks</button>`
-        : ""
-    }`;
+    ${overlap ? `<p class="note">Where blocks overlap, the one that started later shows. The earlier one comes back if it is still running.</p>` : ""}`;
 }
 
-function openRow(startMin: number, endMin: number, now: boolean, hour12: boolean): string {
-  return `<li class="slot open">
-    <div class="slot-top"><span class="when">${esc(formatMinutes(startMin, hour12))} – ${esc(formatMinutes(endMin, hour12))}</span>${now ? `<span class="pill now">Now</span>` : ""}</div>
-    <p class="what">${now ? "Open now" : "Open"}</p>
+function allDayRow(title: string): string {
+  return `<li class="slot">
+    <div class="slot-top"><span class="when">All day</span><span class="pills"><span class="pill calendar">Calendar</span></span></div>
+    <p class="what">${esc(title)}</p>
   </li>`;
 }
 
-function eventRow(
-  event: { id: string; title: string; source: DayEvent["source"]; interruptibility: Interruptibility | null; allDay: boolean; startMin: number; endMin: number },
-  now: boolean,
-  hour12: boolean,
-  readOnly = false,
-): string {
-  if (editingEventId === event.id && event.source !== "google") {
-    return `<li class="slot"><form class="stack" data-edit-event="${esc(event.id)}">
-      <input name="title" type="text" maxlength="80" value="${esc(event.title)}" required>
-      ${
-        event.allDay
-          ? ""
-          : `<div class="times"><input name="start" type="time" value="${minutesToHm(event.startMin)}" required><input name="end" type="time" value="${minutesToHm(event.endMin)}" required></div>`
-      }
-      <select name="interrupt">${interruptOptions(event.interruptibility)}</select>
-    </form></li>`;
-  }
-  const when = event.allDay
-    ? "All day"
-    : `${formatMinutes(event.startMin, hour12)} – ${formatMinutes(event.endMin, hour12)}`;
+function openRow(person: Person, startMin: number, endMin: number, now: boolean, hour12: boolean): string {
+  return `<li class="slot open">
+    <div class="slot-top"><span class="when">${esc(formatMinutes(startMin, hour12))} – ${esc(formatMinutes(endMin, hour12))}</span>${now ? `<span class="pill now">Now</span>` : ""}</div>
+    <p class="what">${esc(person.defaultMessage.trim() || "Open")}</p>
+    <p class="meta">${esc(INTERRUPT[person.defaultInterruptibility].label)}</p>
+  </li>`;
+}
+
+type BlockRow = Extract<DayRow, { kind: "block" }>;
+
+function blockRow(person: Person, row: BlockRow, hour12: boolean, list: DayList | null, now: boolean): string {
+  const span = row.span;
+  const dated = list === null || list === "today";
+  // The list this block is kept in, which is where it is edited.
+  const home: DayList | null =
+    span.kind === "calendar" ? null : span.kind === "today" ? "today" : dated ? routineFor(new Date(span.startMs)) : list;
+  if (list && home === list && !row.carried && editingEventId === span.id) return editRow(person, span.id, home);
+  const start = formatMinutes(row.startClock, hour12);
+  const end = formatMinutes(row.endClock, hour12);
+  const when = row.carried ? `Yesterday ${start} – ${end}` : row.nextDay ? `${start} – ${end} next day` : `${start} – ${end}`;
+  const pills = [
+    now ? `<span class="pill now">Now</span>` : "",
+    span.kind === "calendar" ? `<span class="pill calendar">Calendar</span>` : "",
+    list === "today" && span.kind === "routine" ? `<span class="pill">${home === "weekend" ? "Weekends" : "Weekdays"}</span>` : "",
+    list === "today" && span.kind === "today" ? `<span class="pill">Today only</span>` : "",
+    list && row.overlaps ? `<span class="pill overlap">Overlaps</span>` : "",
+  ].join("");
+  const actions = [
+    list === "today"
+      ? `<button class="linkish" type="button" data-action="use-event" data-message="${esc(span.title)}" data-interrupt="${span.interruptibility}">Use as status</button>`
+      : "",
+    list && home && !row.carried
+      ? `<button class="linkish" type="button" data-action="edit-event" data-event="${esc(span.id)}" data-list="${home}">${home === list ? "Edit" : home === "weekend" ? "Edit weekends" : "Edit weekdays"}</button>`
+      : "",
+    list && home === list && !row.carried
+      ? `<button class="linkish" type="button" data-action="delete-event" data-event="${esc(span.id)}" data-list="${home}">Delete</button>`
+      : "",
+  ].join("");
   return `<li class="slot">
     <div class="slot-top">
       <span class="when">${esc(when)}</span>
-      <span class="pills">
-        ${now ? `<span class="pill now">Now</span>` : ""}
-        ${event.source === "example" ? `<span class="pill example">Example</span>` : ""}
-        ${event.source === "google" ? `<span class="pill calendar">Calendar</span>` : ""}
-      </span>
+      <span class="pills">${pills}</span>
     </div>
-    <p class="what">${esc(event.title)}</p>
-    ${event.interruptibility ? `<p class="meta">${esc(INTERRUPT[event.interruptibility].label)}</p>` : ""}
-    ${
-      readOnly
-        ? ""
-        : `<div class="slot-actions">
-      <button class="linkish" type="button" data-action="use-event" data-event="${esc(event.id)}">Use as status</button>
-      ${
-        event.source === "google"
-          ? ""
-          : `<button class="linkish" type="button" data-action="edit-event" data-event="${esc(event.id)}">Edit</button>
-             <button class="linkish" type="button" data-action="delete-event" data-event="${esc(event.id)}">Delete</button>`
-      }
-    </div>`
-    }
+    <p class="what">${esc(span.title)}</p>
+    <p class="meta">${esc(INTERRUPT[span.interruptibility].label)}</p>
+    ${actions ? `<div class="slot-actions">${actions}</div>` : ""}
   </li>`;
 }
 
-function addForm(now: Date): string {
-  const startHour = Math.min(22, now.getHours() + 1);
-  const start = `${String(startHour).padStart(2, "0")}:00`;
-  const end = `${String(Math.min(23, startHour + 1)).padStart(2, "0")}:00`;
-  return `<form class="add-form" data-add-event>
-    <h3 class="section-label">Add a block</h3>
-    <input name="title" type="text" maxlength="80" placeholder="What's happening" autocomplete="off">
-    <div class="times"><input name="start" type="time" value="${start}" required><input name="end" type="time" value="${end}" required></div>
-    <select name="interrupt">${interruptOptions(null)}</select>
-    <button class="btn" type="submit">Add to today</button>
-  </form>`;
+function editRow(person: Person, id: string, list: DayList): string {
+  const event = list === "today" ? person.events.find((item) => item.id === id && item.source === "manual") : undefined;
+  const block = list !== "today" ? person.routines[list].find((item) => item.id === id) : undefined;
+  const title = event?.title ?? block?.text ?? "";
+  const start = event?.startTime ?? block?.startTime ?? "09:00";
+  const end = event?.endTime ?? block?.endTime ?? "10:00";
+  return `<li class="slot"><form class="stack" data-edit-event="${esc(id)}" data-list="${list}">
+    ${blockFields(title, start, end, event?.interruptibility ?? block?.interruptibility ?? "busy")}
+    <button class="btn" type="submit">Done</button>
+  </form></li>`;
 }
 
-function interruptOptions(selected: Interruptibility | null): string {
-  const options: Array<[string, string]> = [
-    ["", "No interrupt icon"],
-    ["available", "Available"],
-    ["busy", "Busy"],
-    ["dnd", "Do not disturb"],
-  ];
-  return options
-    .map(([value, label]) => `<option value="${value}"${selected === value || (selected === null && value === "") ? " selected" : ""}>${label}</option>`)
-    .join("");
+function blockFields(title: string, start: string, end: string, interruptibility: Interruptibility): string {
+  return `<input name="title" type="text" maxlength="140" value="${esc(title)}" placeholder="What's happening" autocomplete="off" aria-label="What's happening">
+    <div class="times"><input name="start" type="time" value="${esc(start)}" required aria-label="Starts"><input name="end" type="time" value="${esc(end)}" required aria-label="Ends"></div>
+    <select name="interrupt" aria-label="Availability">${INTERRUPT_ORDER.map(
+      (key) => `<option value="${key}"${key === interruptibility ? " selected" : ""}>${esc(INTERRUPT[key].label)}</option>`,
+    ).join("")}</select>`;
+}
+
+/** One form for all three lists. A preset fills it in. */
+function addForm(person: Person, now: Date): string {
+  let startMin = Math.min(22, now.getHours() + 1) * 60;
+  if (dayTab !== "today") {
+    // Start where the routine's last block ends, so a day can be built top to bottom.
+    startMin = 9 * 60;
+    let last = -1;
+    for (const block of person.routines[dayTab]) {
+      const blockStart = parseHm(block.startTime) ?? 0;
+      const blockEnd = parseHm(block.endTime) ?? 0;
+      if (blockEnd > blockStart && blockEnd > last) last = blockEnd;
+    }
+    if (last >= 0) startMin = last;
+  }
+  const label = dayTab === "today" ? "today" : dayTab === "weekday" ? "weekdays" : "weekends";
+  const chips = presetChoices(person, "fill-block", null);
+  return `<form class="add-form" data-add-event data-list="${dayTab}">
+    <h3 class="section-label">Add a block</h3>
+    ${chips ? `<div class="chips">${chips}</div>` : ""}
+    ${blockFields("", minutesToHm(startMin), minutesToHm((startMin + 60) % (24 * 60)), "busy")}
+    <button class="btn" type="submit">Add to ${label}</button>
+    <p class="hint">An end time before the start runs into the next day.</p>
+  </form>`;
 }
 
 function calendarHtml(person: Person, hour12: boolean): string {
   const loaded = person.calendarLoadedAt ? ` Last loaded ${formatStamp(person.calendarLoadedAt, hour12)}.` : "";
   const google = person.hasCalendar
-    ? `<p class="note">Signed in as ${esc(person.googleEmail || "this Google account")}. Calendar items load when you open the page or tap Refresh. They can show on the bar while an event is happening. Example blocks stay samples.</p>
+    ? `<p class="note">Signed in as ${esc(person.googleEmail || "this Google account")}. Calendar items load when you open the page or tap Refresh.</p>
        <button class="btn" type="button" data-action="refresh-calendar">Refresh calendar</button>`
     : session.oauthConfigured
       ? `<p class="note">Sign in with Google for this person to load their calendar.</p>`
       : "";
+  const priority = (["calendar", "blocks"] as const)
+    .map(
+      (key) =>
+        `<button type="button" data-action="set-priority" data-value="${key}" aria-pressed="${person.calendarPriority === key ? "true" : "false"}">${key === "calendar" ? "Calendar wins" : "My blocks win"}</button>`,
+    )
+    .join("");
   return `<div class="stack">
+    <h3 class="section-label">When a calendar event and one of my blocks overlap</h3>
+    <div class="mini-picks two" role="group" aria-label="Which one shows">${priority}</div>
+    <p class="hint">The other one still shows wherever the winner has a gap. All-day calendar items are listed on the day but never take over the bar.</p>
     ${google}
     <p class="note">Without Google sign-in, you can paste a secret iCal address. It is stored on the server, not in the app source.</p>
     ${person.calendarConnected ? `<p class="note">A link is saved.${esc(loaded)}</p>` : ""}
     ${person.calendarError ? `<p class="warn">${esc(person.calendarError)}</p>` : ""}
-    <label class="check"><input data-field="follow" type="checkbox" ${person.followCalendar ? "checked" : ""}> <span>While a loaded calendar event is happening, show it on the bar. Example blocks never do this.</span></label>
     <input name="calendarUrl" type="url" inputmode="url" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="https://calendar.google.com/calendar/ical/…">
     <div class="row">
       <button class="btn" type="button" data-action="save-calendar">Load calendar</button>
@@ -1418,6 +1547,8 @@ function onClick(event: MouseEvent): void {
     expandedId = person.id;
     editingPresets = false;
     editingEventId = null;
+    dayTab = "today";
+    openFolds.clear();
     render();
     return;
   }
@@ -1487,21 +1618,18 @@ function onClick(event: MouseEvent): void {
     if (!canSetStatus(person)) return;
     const display = displayedStatus(person, new Date());
     const next = INTERRUPT_ORDER[(INTERRUPT_ORDER.indexOf(display.interruptibility) + 1) % INTERRUPT_ORDER.length] ?? "available";
-    if (display.fromCalendar) showBanner("Showing the icon you picked. Calendar follow is off.");
-    savePatch(person.id, { interruptibility: next, followCalendar: false }, { interruptibility: next, followCalendar: false });
+    const message = display.message.trim();
+    if (!message) {
+      showBanner("Type a status first.");
+      return;
+    }
+    savePatch(person.id, { message, interruptibility: next }, handSet(person, message, next));
     return;
   }
   if (action === "default-interrupt") {
     const value = target.dataset.value;
     if (value !== "available" && value !== "busy" && value !== "dnd") return;
     savePatch(person.id, { defaultInterruptibility: value }, { defaultInterruptibility: value });
-    return;
-  }
-  if (action === "pick-interrupt") {
-    if (!canSetStatus(person)) return;
-    const value = target.dataset.value;
-    if (value !== "available" && value !== "busy" && value !== "dnd") return;
-    savePatch(person.id, { interruptibility: value, followCalendar: false }, { interruptibility: value, followCalendar: false });
     return;
   }
   if (action === "apply-preset") {
@@ -1512,8 +1640,8 @@ function onClick(event: MouseEvent): void {
     const presets = asleepPreset(person, target.dataset.builtin === "asleep");
     savePatch(
       person.id,
-      { message: choice.message, interruptibility: choice.interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
-      { message: choice.message, interruptibility: choice.interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
+      { message: choice.message, interruptibility: choice.interruptibility, ...(presets ? { presets } : {}) },
+      { ...handSet(person, choice.message, choice.interruptibility), ...(presets ? { presets } : {}) },
     );
     return;
   }
@@ -1546,12 +1674,12 @@ function onClick(event: MouseEvent): void {
   if (action === "override-swatch") {
     const color = target.dataset.color;
     if (!color) return;
-    setOverride(person.id, { color, image: null, gradient: null });
+    setOverride(person.id, { color, image: null });
     return;
   }
   if (action === "override-remove-photo") {
     const background = shownBackground(person);
-    setOverride(person.id, { color: background.color, image: null, gradient: background.gradient });
+    setOverride(person.id, { color: background.color, image: null });
     return;
   }
   if (action === "override-clear") {
@@ -1561,39 +1689,60 @@ function onClick(event: MouseEvent): void {
   if (action === "swatch") {
     const color = target.dataset.color;
     if (!color) return;
-    const background = { color, image: null, gradient: null };
+    const background = { color, image: null };
     savePatch(person.id, { background }, { background });
     return;
   }
   if (action === "remove-photo") {
-    const background = { color: person.background.color, image: null, gradient: person.background.gradient };
+    const background = { color: person.background.color, image: null };
     savePatch(person.id, { background }, { background });
     return;
   }
-  if (action === "clear-examples") {
-    const events = nonGoogle(person).filter((item) => item.source !== "example");
-    savePatch(person.id, { events, examplesCleared: true }, { events: mergeGoogle(person, events), examplesCleared: true });
+  if (action === "day-tab") {
+    persistDialogEdits(false);
+    persistPendingCreates();
+    dayTab = dayListOf(target.dataset.value);
+    editingEventId = null;
+    render();
+    return;
+  }
+  if (action === "set-priority") {
+    const calendarPriority = target.dataset.value === "blocks" ? "blocks" : "calendar";
+    savePatch(person.id, { calendarPriority }, { calendarPriority });
+    return;
+  }
+  if (action === "fill-block") {
+    const choice = choiceFromChip(person, target);
+    const form = target.closest("form");
+    const title = form?.querySelector<HTMLInputElement>('input[name="title"]');
+    const select = form?.querySelector<HTMLSelectElement>('select[name="interrupt"]');
+    if (!choice || !title || !select) return;
+    title.value = choice.message;
+    select.value = choice.interruptibility;
     return;
   }
   if (action === "delete-event") {
-    const events = nonGoogle(person).filter((item) => item.id !== target.dataset.event);
-    savePatch(person.id, { events }, { events: mergeGoogle(person, events) });
+    const list = dayListOf(target.dataset.list);
+    if (list === "today") {
+      const events = nonGoogle(person).filter((item) => item.id !== target.dataset.event);
+      savePatch(person.id, { events }, { events: mergeGoogle(person, events) });
+      return;
+    }
+    const routines = { ...person.routines, [list]: person.routines[list].filter((item) => item.id !== target.dataset.event) };
+    savePatch(person.id, { routines }, { routines });
     return;
   }
   if (action === "edit-event") {
+    persistDialogEdits(false);
+    dayTab = dayListOf(target.dataset.list);
     editingEventId = target.dataset.event ?? null;
     render();
     return;
   }
   if (action === "use-event") {
-    const block = person.events.find((item) => item.id === target.dataset.event);
-    if (!block) return;
-    const interruptibility = block.interruptibility ?? (block.source === "google" ? "busy" : person.interruptibility);
-    savePatch(
-      person.id,
-      { message: block.title.slice(0, 140), interruptibility, followCalendar: false },
-      { message: block.title.slice(0, 140), interruptibility, followCalendar: false },
-    );
+    const choice = choiceFromChip(person, target);
+    if (!choice) return;
+    savePatch(person.id, choice, handSet(person, choice.message, choice.interruptibility));
     return;
   }
   if (action === "save-calendar") void saveCalendar(person.id);
@@ -1644,7 +1793,7 @@ function onInput(event: Event): void {
   }
   if (field === "color" && target instanceof HTMLInputElement) {
     const color = target.value;
-    const background = { color, image: null, gradient: null };
+    const background = { color, image: null };
     patchLocal(personId, { background });
     const bar = target.closest<HTMLElement>(".bar");
     if (bar) {
@@ -1656,19 +1805,10 @@ function onInput(event: Event): void {
       savePatch(personId, { background }, undefined, false);
     });
   }
-  if ((field === "override-color" || field === "override-gradient-from" || field === "override-gradient-to") && target instanceof HTMLInputElement) {
-    const root = target.closest(".panel");
+  if (field === "override-color" && target instanceof HTMLInputElement) {
     const current = state.people.find((person) => person.id === personId);
     if (!current) return;
-    const shown = shownBackground(current);
-    let background: Background;
-    if (field === "override-color") {
-      background = { color: target.value, image: null, gradient: null };
-    } else {
-      const from = root?.querySelector<HTMLInputElement>('[data-field="override-gradient-from"]')?.value ?? shown.gradient?.from ?? shown.color;
-      const to = root?.querySelector<HTMLInputElement>('[data-field="override-gradient-to"]')?.value ?? shown.gradient?.to ?? "#e7c7ca";
-      background = { color: from, image: null, gradient: { from, to } };
-    }
+    const background: Background = { color: target.value, image: null };
     viewerBackgrounds = { ...viewerBackgrounds, [personId]: background };
     const bar = target.closest<HTMLElement>(".bar");
     if (bar) {
@@ -1685,21 +1825,6 @@ function onInput(event: Event): void {
       if (latest) setOverride(personId, latest, false);
     });
     return;
-  }
-  if ((field === "gradient-from" || field === "gradient-to") && target instanceof HTMLInputElement) {
-    const root = target.closest(".panel");
-    const from = root?.querySelector<HTMLInputElement>('[data-field="gradient-from"]')?.value ?? target.value;
-    const to = root?.querySelector<HTMLInputElement>('[data-field="gradient-to"]')?.value ?? target.value;
-    const background = { color: from, image: null, gradient: { from, to } };
-    patchLocal(personId, { background });
-    const bar = target.closest<HTMLElement>(".bar");
-    if (bar) {
-      bar.style.backgroundImage = `linear-gradient(160deg, ${from}, ${to})`;
-      bar.dataset.ink = barInk({ ...state!.people.find((person) => person.id === personId)!, background });
-    }
-    debounce(`gradient:${personId}`, 250, () => {
-      savePatch(personId, { background }, undefined, false);
-    });
   }
 }
 
@@ -1757,10 +1882,6 @@ function onChange(event: Event): void {
     savePatch(personId, { showNext: target.checked }, { showNext: target.checked });
     return;
   }
-  if (target.dataset.field === "follow") {
-    savePatch(personId, { followCalendar: target.checked }, { followCalendar: target.checked });
-    return;
-  }
   if (target.dataset.field === "photo" || target.dataset.field === "override-photo") {
     const file = target.files?.[0];
     target.value = "";
@@ -1771,7 +1892,7 @@ function onChange(event: Event): void {
       .then((image) => {
         const person = state?.people.find((item) => item.id === personId);
         const color = (override && person ? shownBackground(person).color : person?.background.color) ?? "#3ea2b1";
-        const background = { color, image, gradient: null };
+        const background = { color, image };
         if (override) setOverride(personId, background);
         else savePatch(personId, { background }, { background });
         showBanner("Photo saved.");
@@ -1794,41 +1915,30 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
   const personId = form.closest<HTMLElement>("[data-person]")?.dataset.person;
   const person = state.people.find((item) => item.id === personId);
   if (!person) return;
+  const list = dayListOf(form.dataset.list);
   const data = new FormData(form);
-  const title = String(data.get("title") || "").replace(/\s+/g, " ").trim().slice(0, 80);
+  const title = String(data.get("title") || "").replace(/\s+/g, " ").trim().slice(0, 140);
   if (!title) return;
   const interruptRaw = String(data.get("interrupt") || "");
-  const interruptibility = interruptRaw === "available" || interruptRaw === "busy" || interruptRaw === "dnd" ? interruptRaw : null;
+  const interruptibility: Interruptibility = interruptRaw === "available" || interruptRaw === "dnd" ? interruptRaw : "busy";
+  const start = String(data.get("start") || "");
+  const end = String(data.get("end") || "");
+  if (parseHm(start) === null || parseHm(end) === null || start === end) {
+    if (mode !== "live") showBanner("A block needs a start time and a different end time.");
+    return;
+  }
   const existingId = form.dataset.editEvent;
-  const existing = existingId ? person.events.find((item) => item.id === existingId) : undefined;
-  let events = nonGoogle(person);
-  if (existing?.allDay) {
-    if (existing.title === title && (existing.interruptibility ?? null) === interruptibility) return;
-    events = events.map((item) => (item.id === existing.id ? { ...item, title, interruptibility } : item));
-  } else {
-    const start = String(data.get("start") || "");
-    const end = String(data.get("end") || "");
-    const timesOk = /^([01]\d|2[0-3]):[0-5]\d$/.test(start) && /^([01]\d|2[0-3]):[0-5]\d$/.test(end) && end > start;
-    if (!timesOk) {
-      if (mode !== "live") showBanner("Add a title and an end time after the start.");
-      return;
-    }
+  if (mode === "live" && !existingId) return;
+  if (list === "today") {
+    // Blocks for one date are done once that date has passed. Yesterday's may still be running past midnight.
+    const now = new Date();
+    const yesterday = localYmd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+    let events = nonGoogle(person).filter((item) => item.date !== null && item.date >= yesterday);
+    const existing = existingId ? events.find((item) => item.id === existingId) : undefined;
+    if (existingId && !existing) return;
     if (existing) {
-      if (
-        existing.title === title &&
-        existing.startTime === start &&
-        existing.endTime === end &&
-        (existing.interruptibility ?? null) === interruptibility
-      ) {
-        return;
-      }
-      events = events.map((item) =>
-        item.id === existing.id
-          ? { ...item, title, startTime: start, endTime: end, interruptibility, source: "manual" as const, date: localYmd(new Date()), allDay: false }
-          : item,
-      );
-    } else if (mode === "live") {
-      return;
+      if (existing.title === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) return;
+      events = events.map((item) => (item.id === existing.id ? { ...item, title, startTime: start, endTime: end, interruptibility, allDay: false } : item));
     } else {
       events = [
         ...events,
@@ -1838,7 +1948,7 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
           allDay: false,
           interruptibility,
           source: "manual" as const,
-          date: localYmd(new Date()),
+          date: localYmd(now),
           endDate: null,
           startTime: start,
           endTime: end,
@@ -1847,9 +1957,26 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
         },
       ];
     }
+    if (mode === "submit" && existingId) editingEventId = null;
+    savePatch(person.id, { events }, { events: mergeGoogle(person, events) }, mode === "submit");
+    return;
   }
+  let blocks = person.routines[list];
+  const existing = existingId ? blocks.find((item) => item.id === existingId) : undefined;
+  if (existingId && !existing) return;
+  if (existing) {
+    if (existing.text === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) return;
+    blocks = blocks.map((item) => (item.id === existing.id ? { ...item, text: title, startTime: start, endTime: end, interruptibility } : item));
+  } else {
+    if (blocks.length >= 24) {
+      showBanner("Remove a block first. One routine holds 24.");
+      return;
+    }
+    blocks = [...blocks, { id: uid(), text: title, interruptibility, startTime: start, endTime: end }];
+  }
+  const routines = { ...person.routines, [list]: blocks };
   if (mode === "submit" && existingId) editingEventId = null;
-  savePatch(person.id, { events }, { events: mergeGoogle(person, events) }, mode === "submit");
+  savePatch(person.id, { routines }, { routines }, mode === "submit");
 }
 
 async function saveCalendar(personId: string): Promise<void> {
@@ -1954,6 +2081,10 @@ function patchLocal(id: string, partial: Partial<Person>): void {
   };
 }
 
+function dayListOf(value: string | undefined): DayList {
+  return value === "weekday" || value === "weekend" ? value : "today";
+}
+
 function nonGoogle(person: Person): DayEvent[] {
   return person.events.filter((event) => event.source !== "google");
 }
@@ -2001,8 +2132,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 function noteSnapshot(household: Household, mute: boolean): void {
+  const now = new Date();
   const sig = household.people
-    .map((person) => [person.id, person.name, person.message, person.interruptibility, String(person.followCalendar)].join("\u001f"))
+    .map((person) => {
+      const shown = displayedStatus(person, now);
+      return [person.id, person.name, shown.message, shown.interruptibility].join("\u001f");
+    })
     .join("\u001e");
   if (!mute && lastSig && sig !== lastSig && loadPrefs().vibrate) navigator.vibrate?.(24);
   lastSig = sig;
@@ -2247,7 +2382,7 @@ async function startPhotoPick(personId: string): Promise<void> {
       if (result.household) adoptServerHousehold(result.household, false);
       if (targetId && result.image) {
         const color = state?.people.find((person) => person.id === targetId)?.background.color ?? "#3ea2b1";
-        setOverride(targetId, { color, image: result.image, gradient: null });
+        setOverride(targetId, { color, image: result.image });
       } else render();
       showBanner(result.empty ? "No photo was chosen." : "Photo saved.");
     }

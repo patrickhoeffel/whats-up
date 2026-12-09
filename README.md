@@ -30,13 +30,27 @@ Production is a single process: `node dist/server.js`. It listens on `PORT` (Clo
 
 ## Where shared data is stored
 
-Phones share one household record: names, a background (solid color, gradient, or photo), message, interruptibility, presets, the day schedule, and an optional private Google Calendar iCal link. The browser does not keep that record. It only remembers vibrate-on-change and 12-hour or 24-hour time (`localStorage` key `household-device-v1`).
+Phones share one household record: names, a background (solid color or photo), message, interruptibility, presets, a weekday routine and a weekend routine, blocks for today, and an optional private Google Calendar iCal link. The browser does not keep that record. It only remembers vibrate-on-change and 12-hour or 24-hour time (`localStorage` key `household-device-v1`).
 
-Pat and Sue start with sample day blocks. The UI labels them Example. They are not from a calendar, and they do not change anyone's status.
+### A day of blocks
 
-Each bar is split side to side unless that person turns Next off on their own setup page. The choice is stored with them, and it starts on. Now, on the left, is the current status and when it started, with that availability shown beside it. Next, on the right, is a lighter tone of the same solid color, with a smaller availability mark for the upcoming change. Nothing scheduled has no availability mark. Hold the Now side of your own bar to set Now. Hold the Next side to set Next, including the time it starts. Asleep is one of the choices and means do not disturb. A Next you set is what the bar shows until that time; then it becomes Now the next time the board is opened or refreshed. If you have not set a Next, the bar can still show a timed return to your default, the next Google event when calendar follow is on, or a later block you added. Example blocks are not Next. The time says "since 9:00 AM" on the same day and includes the date when the status was set on another day. Setup keeps color, name, Show Next, and who can set your status in view. Calendar details stay collapsed until you open them. A saved gradient is shown as that bar's solid color.
+Each person can lay out a whole day under **My day**. A block has words, an availability, a start, and an end. There are three lists:
 
-The time on a bar is when the current message or interruptibility was set, for every person. Changing a name or background does not move it. A brand-new household stamps the starter statuses at the moment they are created. An older record that never stored a time gets one the next time the board is read: the last time that person's record was saved, or the time of that read if nothing earlier was stored. Each person can set a default status and a duration in minutes. When that time has passed, the next time the board is opened or refreshed, the status returns to their default. There is no timer running in the background.
+- **Weekdays** repeats Monday to Friday.
+- **Weekends** repeats Saturday and Sunday.
+- **Today** holds blocks for this date only. They sit on top of the routine.
+
+The bar plays the day as the clock moves: each block shows from its start to its end, and the person's default status (for example "Open") shows in the gaps. A block whose end is earlier than its start runs past midnight. A routine holds up to 24 blocks.
+
+Blocks may overlap. Nothing is rejected or changed. The block that started later shows, and the earlier one comes back when the later one ends, if it is still running. The list marks both with **Overlaps**.
+
+When a block and a timed Google Calendar event cover the same time, one switch per person decides: **Calendar wins** (the starting choice) or **My blocks win**. The side that loses still shows wherever the other has nothing. All-day calendar items are listed in the day but never take the bar.
+
+A status set by hand (typed, a preset, or the availability icon) shows until the next block or calendar event starts, or until the **Revert to default** timer runs out, whichever comes first. The timer starts at 60 minutes. With the timer blank, a hand-set status waits for the next block. If a block was already running when the status was set, that block comes back when the timer ends.
+
+Each bar is split side to side unless that person turns Next off on their own setup page. The choice is stored with them, and it starts on. Now, on the left, is the current status and when it started, with that availability shown beside it. Next, on the right, is a lighter tone of the same solid color, with a smaller availability mark for the upcoming change. Nothing scheduled has no availability mark. Hold the Now side of your own bar to set Now. Hold the Next side to set Next, including the time it starts. Asleep is one of the choices and means do not disturb. A Next you set is what the bar shows until that time; then it becomes Now the next time the board is opened or refreshed. If you have not set a Next, the Next side shows the soonest real change in the day: the next block or calendar event, or the return to an earlier block or to your default. The time says "since 9:00 AM" on the same day and includes the date when the status was set on another day. Setup keeps color, name, Show Next, and who can set your status in view. My day, Calendar, and Default status stay collapsed until you open them.
+
+The time on a bar is when the current message or interruptibility was set, for every person. Changing a name or background does not move it. A brand-new household stamps the starter statuses at the moment they are created. An older record that never stored a time gets one the next time the board is read: the last time that person's record was saved, or the time of that read if nothing earlier was stored. The status on a bar is worked out in the browser from the saved blocks, calendar events, hand-set status, and the phone's own clock, so an open board moves on by itself as blocks start and end. It does not ask the server for other people's edits until it is refreshed.
 
 ### Local development
 
@@ -127,7 +141,7 @@ Each person has **Others can set my status** on their own bar. If that is off, a
 
 The order is yours, not the household's. On a browser without Google sign-in it is saved on that device (`localStorage` key `whatsup-viewer-order-v1`, under `device`). After you sign in with Google, the same book keeps an entry for that account, and the server stores it under your Google account id in `viewerOrders`. Other people still see their own order. A reorder does not change the shared status revision.
 
-Open someone else's bar to change how their background looks on your board only. The choices are the same solid colors, custom color, gradient, and photo. **Use their background** clears that and shows what they chose. Their saved background does not change, and other people do not see your override unless they set their own. On this browser without Google it is saved per person (`localStorage` key `whatsup-viewer-backgrounds-v1`). With Google it is also stored for that account. A small dot after their name means your override is different from the background they chose.
+Open someone else's bar to change how their background looks on your board only. The choices are the same solid colors, custom color, and photo. **Use their background** clears that and shows what they chose. Their saved background does not change, and other people do not see your override unless they set their own. On this browser without Google it is saved per person (`localStorage` key `whatsup-viewer-backgrounds-v1`). With Google it is also stored for that account. A small dot after their name means your override is different from the background they chose.
 
 ## Cloud Run
 
@@ -156,9 +170,9 @@ In Google Cloud, enable Cloud Run, Cloud Build, Artifact Registry, and Firestore
 
 ## Calendar
 
-In a person's day, open Calendar link and paste one Google Calendar secret address in iCal format (`https://calendar.google.com/calendar/ical/...`). The server downloads it. The link is stored only in the household store (the local file or Firestore), not in git, and the API does not send the link back to the phones.
+In a person's setup, open Calendar and paste one Google Calendar secret address in iCal format (`https://calendar.google.com/calendar/ical/...`). The server downloads it. The link is stored only in the household store (the local file or Firestore), not in git, and the API does not send the link back to the phones.
 
-Loaded events are marked Calendar. A checkbox can show the current loaded event on the bar until it ends. Example blocks never do that. Tapping a preset or the interruptibility icon turns calendar follow off.
+Loaded events are marked Calendar and appear in that person's day. A timed event shows on the bar while it runs, as busy. The **Calendar wins** / **My blocks win** switch decides which shows when an event and one of the person's own blocks overlap.
 
 Saved links refresh about every 10 minutes, and when someone taps Refresh. Simple daily, weekly, monthly, and yearly repeats are expanded. This is not a Google sign-in.
 
