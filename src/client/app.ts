@@ -80,6 +80,11 @@ let holdPointer: number | null = null;
 let holdStartX = 0;
 let holdStartY = 0;
 let suppressClick = false;
+let pullPointer: number | null = null;
+let pullStartX = 0;
+let pullStartY = 0;
+let pullReady = false;
+let refreshing = false;
 
 app.addEventListener("click", onClick);
 app.addEventListener("change", onChange);
@@ -135,6 +140,20 @@ async function refreshBoard(): Promise<void> {
   if (me && (me.hasCalendar || me.calendarConnected)) await refreshCalendar(me.id);
 }
 
+async function refreshFromServer(): Promise<void> {
+  if (refreshing || boardLocked() || !state) return;
+  refreshing = true;
+  render();
+  try {
+    await refreshBoard();
+  } catch (error) {
+    showBanner(error instanceof Error ? error.message : "Couldn't refresh.");
+  } finally {
+    refreshing = false;
+    render();
+  }
+}
+
 function onPointerDown(event: PointerEvent): void {
   if (editingOrder) {
     const handle = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-drag-handle]") : null;
@@ -147,6 +166,7 @@ function onPointerDown(event: PointerEvent): void {
     event.preventDefault();
     return;
   }
+  armPull(event);
   if (!(event.target instanceof Element)) return;
   if (event.target.closest(".status-rail, .panel, .status-edit, .who, [data-drag-handle]")) return;
   const bar = event.target.closest<HTMLElement>(".bar");
@@ -159,13 +179,37 @@ function onPointerDown(event: PointerEvent): void {
   holdTimer = window.setTimeout(() => {
     holdTimer = 0;
     suppressClick = true;
+    pullPointer = null;
+    pullReady = false;
     statusEditId = personId;
     expandedId = null;
     render();
   }, 450);
 }
 
+function armPull(event: PointerEvent): void {
+  if (event.pointerType !== "touch" || editingOrder || dragId || refreshing || boardLocked() || !state) return;
+  const target = event.target instanceof Element ? event.target : null;
+  const panel = target?.closest<HTMLElement>(".panel");
+  if (panel && panel.scrollTop > 0) return;
+  if (target?.closest("input, textarea, select")) return;
+  pullPointer = event.pointerId;
+  pullStartX = event.clientX;
+  pullStartY = event.clientY;
+  pullReady = false;
+}
+
 function onPointerMove(event: PointerEvent): void {
+  if (pullPointer === event.pointerId && !editingOrder && !dragId) {
+    const dx = event.clientX - pullStartX;
+    const dy = event.clientY - pullStartY;
+    if (dy > 36 && dy > Math.abs(dx) * 1.5) {
+      pullReady = true;
+      cancelHold();
+    } else if (dy < 10 || Math.abs(dx) > dy) {
+      pullReady = false;
+    }
+  }
   if (holdPointer === event.pointerId) {
     const dx = event.clientX - holdStartX;
     const dy = event.clientY - holdStartY;
@@ -197,6 +241,17 @@ function cancelHold(): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  if (pullPointer === event.pointerId) {
+    const dx = event.clientX - pullStartX;
+    const dy = event.clientY - pullStartY;
+    const fire = pullReady && dy >= 72 && dy > Math.abs(dx) * 1.5 && !editingOrder && !dragId;
+    pullPointer = null;
+    pullReady = false;
+    if (fire) {
+      suppressClick = true;
+      void refreshFromServer();
+    }
+  }
   if (holdPointer === event.pointerId) cancelHold();
   if (dragPointer === null || event.pointerId !== dragPointer) return;
   const ids = Array.from(document.querySelectorAll<HTMLElement>(".board .bar"))
@@ -406,6 +461,7 @@ function view(): string {
   return `<main class="stage">
     <h1 class="sr-only">Household status</h1>
     ${identityBar()}
+    ${refreshing ? `<p class="who-note" role="status">Refreshing…</p>` : ""}
     ${offline ? `<p class="offline" role="status">Can't reach the household server.</p>` : ""}
     ${editingOrder ? `<p class="who-note">Drag a handle to reorder. Only you see this order.</p>` : ""}
     ${session.personId && !editingOrder ? `<p class="who-note">Hold your bar, then tap a preset to set your status.</p>` : ""}
@@ -881,7 +937,7 @@ function onClick(event: MouseEvent): void {
   }
   if (editingOrder && (action === "toggle" || action === "cycle" || action === "collapse")) return;
   if (action === "refresh-board") {
-    void refreshBoard().catch((error: unknown) => showBanner(error instanceof Error ? error.message : "Couldn't refresh."));
+    void refreshFromServer();
     return;
   }
   if (action === "sign-out") {
