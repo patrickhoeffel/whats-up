@@ -267,6 +267,7 @@ export function toPublic(data: StoredHousehold): Household {
       background: {
         color: person.background.color,
         image: publicBackgroundImage(person, data.revision),
+        imageName: person.background.image ? (person.background.imageName ?? null) : null,
       },
       presets: person.presets.map((preset) => ({ ...preset })),
       events: person.events.map((event) => ({ ...event })),
@@ -672,7 +673,14 @@ export function backgroundField(value: unknown): Person["background"] | null {
     if (typeof background.image !== "string" || background.image.length > 500_000 || !IMAGE_RE.test(background.image)) return null;
     image = background.image;
   }
-  return { color: background.color.toLowerCase(), image };
+  const imageName = image ? photoName((value as { imageName?: unknown }).imageName) : null;
+  return { color: background.color.toLowerCase(), image, imageName };
+}
+
+/** Keep only the file's own name, never a folder path from the phone. */
+export function photoName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return cleanText(value.split(/[\\/]/).pop() ?? "", 120) || null;
 }
 
 function plannedNext(person: Record<string, unknown>): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt"> {

@@ -101,6 +101,16 @@ let pullReady = false;
 let refreshing = false;
 
 app.addEventListener("click", onClick);
+// A tap anywhere on a time field opens the time picker, not only the clock icon.
+app.addEventListener("click", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement) || target.type !== "time" || target.disabled || target.readOnly) return;
+  try {
+    target.showPicker();
+  } catch {
+    // Older browsers, or a picker that is already open.
+  }
+});
 app.addEventListener("change", onChange);
 app.addEventListener("input", onInput);
 app.addEventListener("submit", onSubmit);
@@ -674,7 +684,7 @@ function panelHtml(person: Person, now: Date): string {
     </label>
     <h3 class="section-label">Color</h3>
     ${backgroundControls(person.background, "shared", { google: person.hasPhotos, picking: pickerPersonId === person.id && !pickerOverrideFor })}
-    ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}. <button class="linkish" type="button" data-action="disconnect-google">Disconnect</button></p>` : ""}
+    ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}.</p><div class="actions"><button class="btn ghost" type="button" data-action="disconnect-google">Disconnect</button></div>` : ""}
     <details class="fold" ${foldOpen("day")}>
       <summary>My day</summary>
       ${dayHtml(person, now, hour12)}
@@ -1207,7 +1217,7 @@ function overrideBackgroundHtml(person: Person): string {
   return `<h3 class="section-label">On your board</h3>
     <p class="hint">Only you see this. ${esc(person.name)}'s own background stays what they chose.</p>
     ${backgroundControls(background, "override", { google: Boolean(viewer?.hasPhotos), picking: pickerOverrideFor === person.id })}
-    ${viewerBackgrounds[person.id] ? `<button class="linkish" type="button" data-action="override-clear">Use their background</button>` : ""}`;
+    ${viewerBackgrounds[person.id] ? `<div class="actions"><button class="btn ghost" type="button" data-action="override-clear">Use their background</button></div>` : ""}`;
 }
 
 function backgroundControls(
@@ -1229,17 +1239,28 @@ function backgroundControls(
         <input data-field="${colorField}" type="color" value="${esc(safeColor(background.color))}" aria-label="Custom color">
       </label>
     </div>
-    <div class="row" style="margin-top:8px">
-      <label class="btn ghost file">Use a photo<input data-field="${photoField}" type="file" accept="image/*"></label>
+    ${photoNow(background)}
+    <div class="actions">
+      <label class="btn ghost file">${background.image ? "Change photo" : "Use a photo"}<input data-field="${photoField}" type="file" accept="image/*"></label>
       ${options.google ? `<button class="btn ghost" type="button" data-action="${pickAction}">Google Photos</button>` : ""}
-      ${options.picking ? `<button class="linkish" type="button" data-action="cancel-photo">Cancel pick</button>` : ""}
-      ${background.image ? `<button class="linkish" type="button" data-action="${removeAction}">Remove photo</button>` : ""}
+      ${options.picking ? `<button class="btn ghost" type="button" data-action="cancel-photo">Cancel pick</button>` : ""}
+      ${background.image ? `<button class="btn ghost" type="button" data-action="${removeAction}">Remove photo</button>` : ""}
+    </div>`;
+}
+
+function photoNow(background: Background): string {
+  if (!background.image) return "";
+  const image = paintableImage(background.image);
+  const name = background.imageName ? esc(background.imageName) : "Photo (file name not saved)";
+  return `<div class="photo-now">
+      ${image ? `<span class="photo-thumb" style="background-image:url('${image}')" aria-hidden="true"></span>` : ""}
+      <span class="photo-name">${name}</span>
     </div>`;
 }
 
 function presetsHtml(person: Person): string {
   if (editingPresets) {
-    return `<div class="row-head"><h3>Presets</h3><button class="text-btn" type="button" data-action="done-presets">Done</button></div>
+    return `<div class="row-head"><h3>Presets</h3><button class="btn ghost" type="button" data-action="done-presets">Done</button></div>
       <div class="chips">${presetAdder()}</div>
       ${person.presets
         .map(
@@ -1251,13 +1272,13 @@ function presetsHtml(person: Person): string {
                   `<button type="button" data-action="preset-interrupt" data-preset="${esc(preset.id)}" data-value="${key}" aria-pressed="${preset.interruptibility === key ? "true" : "false"}">${esc(INTERRUPT[key].short)}</button>`,
               ).join("")}
             </div>
-            <button class="linkish" type="button" data-action="remove-preset" data-preset="${esc(preset.id)}">Remove</button>
+            <button class="btn ghost" type="button" data-action="remove-preset" data-preset="${esc(preset.id)}">Remove</button>
           </div>`,
         )
         .join("")}`;
   }
   const shown = displayedStatus(person, new Date());
-  return `<div class="row-head"><h3>Presets</h3><button class="text-btn" type="button" data-action="edit-presets">Edit</button></div>
+  return `<div class="row-head"><h3>Presets</h3><button class="btn ghost" type="button" data-action="edit-presets">Edit</button></div>
     <div class="chips">
       ${person.presets
         .map((preset) => {
@@ -1360,13 +1381,13 @@ function blockRow(person: Person, row: BlockRow, hour12: boolean, list: DayList 
   ].join("");
   const actions = [
     list === "today"
-      ? `<button class="linkish" type="button" data-action="use-event" data-message="${esc(span.title)}" data-interrupt="${span.interruptibility}">Use as status</button>`
+      ? `<button class="btn ghost" type="button" data-action="use-event" data-message="${esc(span.title)}" data-interrupt="${span.interruptibility}">Use as status</button>`
       : "",
     list && home && !row.carried
-      ? `<button class="linkish" type="button" data-action="edit-event" data-event="${esc(span.id)}" data-list="${home}">${home === list ? "Edit" : home === "weekend" ? "Edit weekends" : "Edit weekdays"}</button>`
+      ? `<button class="btn ghost" type="button" data-action="edit-event" data-event="${esc(span.id)}" data-list="${home}">${home === list ? "Edit" : home === "weekend" ? "Edit weekends" : "Edit weekdays"}</button>`
       : "",
     list && home === list && !row.carried
-      ? `<button class="linkish" type="button" data-action="delete-event" data-event="${esc(span.id)}" data-list="${home}">Delete</button>`
+      ? `<button class="btn ghost" type="button" data-action="delete-event" data-event="${esc(span.id)}" data-list="${home}">Delete</button>`
       : "",
   ].join("");
   return `<li class="slot">
@@ -1376,7 +1397,7 @@ function blockRow(person: Person, row: BlockRow, hour12: boolean, list: DayList 
     </div>
     <p class="what">${esc(span.title)}</p>
     <p class="meta">${esc(INTERRUPT[span.interruptibility].label)}</p>
-    ${actions ? `<div class="slot-actions">${actions}</div>` : ""}
+    ${actions ? `<div class="actions">${actions}</div>` : ""}
   </li>`;
 }
 
@@ -1394,7 +1415,10 @@ function editRow(person: Person, id: string, list: DayList): string {
 
 function blockFields(title: string, start: string, end: string, interruptibility: Interruptibility): string {
   return `<input name="title" type="text" maxlength="140" value="${esc(title)}" placeholder="What's happening" autocomplete="off" aria-label="What's happening">
-    <div class="times"><input name="start" type="time" value="${esc(start)}" required aria-label="Starts"><input name="end" type="time" value="${esc(end)}" required aria-label="Ends"></div>
+    <div class="times">
+      <label class="field">Starts <input name="start" data-field="block-time" type="time" step="900" value="${esc(quarterClock(start) ?? start)}" required></label>
+      <label class="field">Ends <input name="end" data-field="block-time" type="time" step="900" value="${esc(quarterClock(end) ?? end)}" required></label>
+    </div>
     <select name="interrupt" aria-label="Availability">${INTERRUPT_ORDER.map(
       (key) => `<option value="${key}"${key === interruptibility ? " selected" : ""}>${esc(INTERRUPT[key].label)}</option>`,
     ).join("")}</select>`;
@@ -1448,11 +1472,11 @@ function calendarHtml(person: Person, hour12: boolean): string {
     ${person.calendarConnected ? `<p class="note">A link is saved.${esc(loaded)}</p>` : ""}
     ${person.calendarError ? `<p class="warn">${esc(person.calendarError)}</p>` : ""}
     <input name="calendarUrl" type="url" inputmode="url" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="https://calendar.google.com/calendar/ical/…">
-    <div class="row">
+    <div class="actions">
       <button class="btn" type="button" data-action="save-calendar">Load calendar</button>
       ${person.calendarConnected ? `<button class="btn ghost" type="button" data-action="refresh-calendar">Refresh</button>` : ""}
+      ${person.calendarConnected ? `<button class="btn ghost" type="button" data-action="disconnect-calendar">Remove link</button>` : ""}
     </div>
-    ${person.calendarConnected ? `<button class="linkish" type="button" data-action="disconnect-calendar">Remove link</button>` : ""}
   </div>`;
 }
 
@@ -1839,6 +1863,10 @@ function onChange(event: Event): void {
     addPresetFromInput(target);
     return;
   }
+  if (target.dataset.field === "block-time") {
+    snapTimeField(target);
+    return;
+  }
   if (target.dataset.field === "next-time" || target.dataset.field === "now-time" || target.dataset.field === "edit-time") {
     snapTimeField(target);
     persistDialogEdits(false);
@@ -1892,7 +1920,7 @@ function onChange(event: Event): void {
       .then((image) => {
         const person = state?.people.find((item) => item.id === personId);
         const color = (override && person ? shownBackground(person).color : person?.background.color) ?? "#3ea2b1";
-        const background = { color, image };
+        const background = { color, image, imageName: file.name };
         if (override) setOverride(personId, background);
         else savePatch(personId, { background }, { background });
         showBanner("Photo saved.");
@@ -1918,17 +1946,26 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
   const list = dayListOf(form.dataset.list);
   const data = new FormData(form);
   const title = String(data.get("title") || "").replace(/\s+/g, " ").trim().slice(0, 140);
-  if (!title) return;
+  if (!title) {
+    if (mode === "submit") showBanner("A block needs words.");
+    return;
+  }
   const interruptRaw = String(data.get("interrupt") || "");
   const interruptibility: Interruptibility = interruptRaw === "available" || interruptRaw === "dnd" ? interruptRaw : "busy";
-  const start = String(data.get("start") || "");
-  const end = String(data.get("end") || "");
+  const start = quarterClock(String(data.get("start") || "")) ?? "";
+  const end = quarterClock(String(data.get("end") || "")) ?? "";
   if (parseHm(start) === null || parseHm(end) === null || start === end) {
     if (mode !== "live") showBanner("A block needs a start time and a different end time.");
     return;
   }
   const existingId = form.dataset.editEvent;
   if (mode === "live" && !existingId) return;
+  // Edits already saved while typing, so Done may have nothing new to send. It still closes the editor.
+  const closeUnchanged = (): void => {
+    if (mode !== "submit" || !existingId) return;
+    editingEventId = null;
+    render();
+  };
   if (list === "today") {
     // Blocks for one date are done once that date has passed. Yesterday's may still be running past midnight.
     const now = new Date();
@@ -1937,7 +1974,10 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
     const existing = existingId ? events.find((item) => item.id === existingId) : undefined;
     if (existingId && !existing) return;
     if (existing) {
-      if (existing.title === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) return;
+      if (existing.title === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) {
+        closeUnchanged();
+        return;
+      }
       events = events.map((item) => (item.id === existing.id ? { ...item, title, startTime: start, endTime: end, interruptibility, allDay: false } : item));
     } else {
       events = [
@@ -1965,7 +2005,10 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
   const existing = existingId ? blocks.find((item) => item.id === existingId) : undefined;
   if (existingId && !existing) return;
   if (existing) {
-    if (existing.text === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) return;
+    if (existing.text === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) {
+      closeUnchanged();
+      return;
+    }
     blocks = blocks.map((item) => (item.id === existing.id ? { ...item, text: title, startTime: start, endTime: end, interruptibility } : item));
   } else {
     if (blocks.length >= 24) {
@@ -2366,7 +2409,7 @@ async function startPhotoPick(personId: string): Promise<void> {
       return;
     }
     const query = pickerOverrideFor ? "?apply=return" : "";
-    const result = await api<{ done?: boolean; empty?: boolean; cancelled?: boolean; household?: Household; image?: string }>(
+    const result = await api<{ done?: boolean; empty?: boolean; cancelled?: boolean; household?: Household; image?: string; imageName?: string | null }>(
       `/api/people/${personId}/photos/picker${query}`,
     );
     if (result.cancelled) {
@@ -2382,7 +2425,7 @@ async function startPhotoPick(personId: string): Promise<void> {
       if (result.household) adoptServerHousehold(result.household, false);
       if (targetId && result.image) {
         const color = state?.people.find((person) => person.id === targetId)?.background.color ?? "#3ea2b1";
-        setOverride(targetId, { color, image: result.image });
+        setOverride(targetId, { color, image: result.image, imageName: result.imageName ?? null });
       } else render();
       showBanner(result.empty ? "No photo was chosen." : "Photo saved.");
     }

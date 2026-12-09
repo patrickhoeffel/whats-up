@@ -25,6 +25,7 @@ import {
   routinesField,
   jpegBytesFromDataUrl,
   openStore,
+  photoName,
   presetField,
   StoreError,
 } from "./store.ts";
@@ -427,14 +428,14 @@ async function handlePhotoPicker(store: Store, id: string, method: string, retur
     const household = await store.update((data) => {
       mustPerson(data, id).photosPickerSessionId = null;
     });
-    return { done: true, image, household };
+    return { done: true, image, imageName: picked.filename, household };
   }
   const bytes = jpegBytesFromDataUrl(image);
   if (!bytes) throw new HttpError(400, "That photo could not be saved. Pick another.");
   await store.setPersonImage(id, bytes);
   const household = await store.update((data) => {
     const current = mustPerson(data, id);
-    current.background = { color: current.background.color, image: "stored" };
+    current.background = { color: current.background.color, image: "stored", imageName: photoName(picked.filename) };
     current.photosPickerSessionId = null;
   });
   return { done: true, household };

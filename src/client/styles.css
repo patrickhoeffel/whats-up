@@ -660,13 +660,6 @@ select:focus-visible {
   color: #78716c;
 }
 
-.text-btn, .linkish {
-  color: #44403c;
-  font-size: 14px;
-  font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
@@ -762,9 +755,11 @@ select:focus-visible {
 .pill.calendar { background: #e5f2ea; color: #1f5a40; }
 .pill.now { background: #1c1917; color: #fff; }
 
-.slot-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; }
+/* A group of buttons, left-aligned and wrapping on narrow screens. */
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.slot .actions .btn, .row-head .btn, .preset-card .btn { min-height: 36px; padding: 6px 12px; font-size: 14px; }
 
-.slot-actions button, .add-form .btn { margin-top: 8px; }
+.add-form .btn { margin-top: 8px; }
 
 .add-form, .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 
@@ -805,6 +800,9 @@ select:focus-visible {
 }
 
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.photo-now { display: flex; align-items: center; gap: 10px; margin-top: 10px; min-width: 0; }
+.photo-thumb { flex: none; width: 56px; height: 56px; border-radius: 10px; background-size: cover; background-position: center; border: 1px solid rgba(0, 0, 0, 0.12); }
+.photo-name { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
 
 .swatch {
   width: 34px;
@@ -899,3 +897,5 @@ label.swatch input[type="color"] {
 @media (prefers-reduced-motion: reduce) {
   .bar { transition: none; }
 }
+
+input[type="time"] { cursor: pointer; }
