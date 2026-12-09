@@ -1,6 +1,7 @@
 import { overrideShowsDot, viewerBackgroundScope } from "../background.ts";
 import { applyPersonOrder, normalizeOrder } from "../order.ts";
 import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk, upcomingChange } from "../schedule.ts";
+import { normalizeStatusText, repairCopiedPresets } from "../status.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
 import type { Background, DayEvent, Household, Interruptibility, Person, Preset } from "../types.ts";
 
@@ -115,11 +116,10 @@ async function boot(): Promise<void> {
       render();
       return;
     }
-    state = await api<Household>("/api/household");
     loadError = null;
-    noteSnapshot(state, true);
-    render();
-    const me = state.people.find((person) => person.id === session.personId);
+    adoptServerHousehold(await api<Household>("/api/household"), true);
+    if (state) noteSnapshot(state, true);
+    const me = state?.people.find((person) => person.id === session.personId);
     if (me && (me.hasCalendar || me.calendarConnected)) void refreshCalendar(me.id);
   } catch {
     loadError = "The household server isn't responding.";
@@ -131,10 +131,9 @@ async function refreshBoard(): Promise<void> {
   await loadViewerBackgrounds();
   const next = await api<Household>("/api/household");
   noteSnapshot(next, false);
-  state = next;
+  adoptServerHousehold(next, true);
   pending = null;
   offline = false;
-  render();
   const me = next.people.find((person) => person.id === session.personId);
   if (me && (me.hasCalendar || me.calendarConnected)) await refreshCalendar(me.id);
 }
@@ -435,7 +434,7 @@ function render(): void {
   try {
     if (pending && state && !shouldDeferRender()) {
       noteSnapshot(pending, false);
-      state = pending;
+      adoptServerHousehold(pending, false);
       pending = null;
     }
     const scroll = document.querySelector<HTMLElement>(".panel")?.scrollTop ?? 0;
@@ -718,7 +717,11 @@ function hasAsleep(person: Person): boolean {
 }
 
 function sameStatusText(a: string, b: string): boolean {
-  return a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+  return normalizeStatusText(a) === normalizeStatusText(b);
+}
+
+function shownPresets(person: Person): Preset[] {
+  return repairCopiedPresets(person.presets);
 }
 
 /** At most one preset is the current status. A shared message does not light up every name. */
@@ -740,14 +743,15 @@ function presetChoices(
   action = "apply-preset",
   current?: { message: string; interruptibility: Interruptibility } | null,
 ): string {
-  const chosen = selectedPresetId(person.presets, current);
+  const presets = shownPresets(person);
+  const chosen = selectedPresetId(presets, current);
   const builtinSelected =
     !chosen &&
     !hasAsleep(person) &&
     !!current &&
     sameStatusText(current.message, ASLEEP.message) &&
     current.interruptibility === ASLEEP.interruptibility;
-  const chips = person.presets.map((preset) => {
+  const chips = presets.map((preset) => {
     const on = preset.id === chosen;
     return `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.message)}" data-interrupt="${preset.interruptibility}">${esc(preset.label)}</button>`;
   });
@@ -1049,7 +1053,13 @@ function onKeyDown(event: KeyboardEvent): void {
   else dismissConfig();
 }
 
-function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility, addAsleep: boolean): void {
+function saveChosenStatus(
+  person: Person,
+  message: string,
+  interruptibility: Interruptibility,
+  addAsleep: boolean,
+  repaired: Preset[] | null = null,
+): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner(statusEditTarget === "next" ? "Type a Next status first." : "Type a status first.");
@@ -1057,10 +1067,12 @@ function saveChosenStatus(person: Person, message: string, interruptibility: Int
   }
   if (statusEditTarget === "next") {
     const time = document.querySelector<HTMLInputElement>('.status-edit [data-field="edit-time"]')?.value ?? "";
-    saveNextStatus(person, trimmed, interruptibility, time, addAsleep);
+    saveNextStatus(person, trimmed, interruptibility, time, addAsleep, repaired);
     return;
   }
-  const presets = asleepPreset(person, addAsleep);
+  const base = repaired ?? person.presets;
+  const added = asleepPreset({ ...person, presets: base }, addAsleep);
+  const presets = added ?? repaired ?? undefined;
   statusEditId = null;
   savePatch(
     person.id,
@@ -1070,7 +1082,14 @@ function saveChosenStatus(person: Person, message: string, interruptibility: Int
   showBanner("Saved");
 }
 
-function saveNextStatus(person: Person, message: string, interruptibility: Interruptibility, time: string, addAsleep: boolean): void {
+function saveNextStatus(
+  person: Person,
+  message: string,
+  interruptibility: Interruptibility,
+  time: string,
+  addAsleep: boolean,
+  repaired: Preset[] | null = null,
+): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner("Type a Next status first.");
@@ -1081,7 +1100,9 @@ function saveNextStatus(person: Person, message: string, interruptibility: Inter
     showBanner("Choose a time for Next.");
     return;
   }
-  const presets = asleepPreset(person, addAsleep);
+  const base = repaired ?? person.presets;
+  const added = asleepPreset({ ...person, presets: base }, addAsleep);
+  const presets = added ?? repaired ?? undefined;
   statusEditId = null;
   savePatch(
     person.id,
@@ -1089,6 +1110,20 @@ function saveNextStatus(person: Person, message: string, interruptibility: Inter
     { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
   );
   showBanner("Saved");
+}
+
+function choiceFromChip(
+  person: Person,
+  target: HTMLElement,
+): { message: string; interruptibility: Interruptibility; presets: Preset[] | null } | null {
+  const preset = target.dataset.preset ? shownPresets(person).find((item) => item.id === target.dataset.preset) : undefined;
+  const interruptibility = preset?.interruptibility ?? target.dataset.interrupt;
+  if (interruptibility !== "available" && interruptibility !== "busy" && interruptibility !== "dnd") return null;
+  const message = (preset?.message ?? target.dataset.message ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+  if (!message) return null;
+  const presets = shownPresets(person);
+  const changed = presets.some((item, index) => item.message !== person.presets[index]?.message);
+  return { message, interruptibility, presets: changed ? presets : null };
 }
 
 function asleepPreset(person: Person, addAsleep: boolean): Person["presets"] | null {
@@ -1196,7 +1231,7 @@ function presetsHtml(person: Person): string {
     <div class="chips">
       ${person.presets
         .map((preset) => {
-          const active = preset.id === selectedPresetId(person.presets, { message: person.message, interruptibility: person.interruptibility });
+          const active = preset.id === selectedPresetId(shownPresets(person), { message: person.message, interruptibility: person.interruptibility });
           return `<button class="chip${active ? " active" : ""}" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`;
         })
         .join("")}
@@ -1401,8 +1436,7 @@ function onClick(event: MouseEvent): void {
   }
   if (action === "disconnect-google" && personId) {
     void api<Household>(`/api/people/${personId}/google`, { method: "DELETE" }).then((next) => {
-      state = next;
-      render();
+      adoptServerHousehold(next, true);
     });
     return;
   }
@@ -1447,10 +1481,10 @@ function onClick(event: MouseEvent): void {
     return;
   }
   if (action === "apply-next-preset") {
-    const interruptibility = target.dataset.interrupt;
-    if (interruptibility !== "available" && interruptibility !== "busy" && interruptibility !== "dnd") return;
+    const choice = choiceFromChip(person, target);
+    if (!choice) return;
     const time = target.closest(".status-col")?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? nextTimeValue(person.nextAt);
-    saveNextStatus(person, target.dataset.message ?? "", interruptibility, time, target.dataset.builtin === "asleep");
+    saveNextStatus(person, choice.message, choice.interruptibility, time, target.dataset.builtin === "asleep", choice.presets);
     return;
   }
   if (action === "start-add-preset") {
@@ -1469,10 +1503,9 @@ function onClick(event: MouseEvent): void {
     return;
   }
   if (action === "use-status-choice") {
-    const message = target.dataset.message ?? "";
-    const interruptibility = target.dataset.interrupt;
-    if (interruptibility !== "available" && interruptibility !== "busy" && interruptibility !== "dnd") return;
-    saveChosenStatus(person, message, interruptibility, target.dataset.builtin === "asleep");
+    const choice = choiceFromChip(person, target);
+    if (!choice) return;
+    saveChosenStatus(person, choice.message, choice.interruptibility, target.dataset.builtin === "asleep", choice.presets);
     return;
   }
   if (action === "clear-next") {
@@ -1514,25 +1547,15 @@ function onClick(event: MouseEvent): void {
   }
   if (action === "apply-preset") {
     if (!canSetStatus(person)) return;
-    const fromChip = target.dataset.interrupt;
-    const chipMessage = target.dataset.message;
-    if ((fromChip === "available" || fromChip === "busy" || fromChip === "dnd") && typeof chipMessage === "string") {
-      statusEditId = null;
-      const presets = asleepPreset(person, target.dataset.builtin === "asleep");
-      savePatch(
-        person.id,
-        { message: chipMessage, interruptibility: fromChip, followCalendar: false, ...(presets ? { presets } : {}) },
-        { message: chipMessage, interruptibility: fromChip, followCalendar: false, ...(presets ? { presets } : {}) },
-      );
-      return;
-    }
-    const preset = person.presets.find((item) => item.id === target.dataset.preset);
-    if (!preset) return;
+    const choice = choiceFromChip(person, target);
+    if (!choice) return;
     statusEditId = null;
+    const added = asleepPreset({ ...person, presets: choice.presets ?? person.presets }, target.dataset.builtin === "asleep");
+    const presets = added ?? choice.presets ?? undefined;
     savePatch(
       person.id,
-      { message: preset.message, interruptibility: preset.interruptibility, followCalendar: false },
-      { message: preset.message, interruptibility: preset.interruptibility, followCalendar: false },
+      { message: choice.message, interruptibility: choice.interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
+      { message: choice.message, interruptibility: choice.interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
     );
     return;
   }
@@ -1892,7 +1915,7 @@ async function saveCalendar(personId: string): Promise<void> {
   }
   try {
     const next = await api<Household>(`/api/people/${personId}/calendar`, { method: "PUT", body: JSON.stringify({ url }) });
-    state = next;
+    adoptServerHousehold(next, false);
     pending = null;
     noteSnapshot(next, true);
     const person = next.people.find((item) => item.id === personId);
@@ -1912,7 +1935,7 @@ async function saveCalendar(personId: string): Promise<void> {
 async function refreshCalendar(personId: string): Promise<void> {
   try {
     const next = await api<Household>(`/api/people/${personId}/calendar/refresh`, { method: "POST" });
-    state = next;
+    adoptServerHousehold(next, false);
     pending = null;
     noteSnapshot(next, true);
     const person = next.people.find((item) => item.id === personId);
@@ -1926,12 +1949,33 @@ async function refreshCalendar(personId: string): Promise<void> {
 async function disconnectCalendar(personId: string): Promise<void> {
   try {
     const next = await api<Household>(`/api/people/${personId}/calendar`, { method: "DELETE" });
-    state = next;
+    adoptServerHousehold(next, false);
     pending = null;
     noteSnapshot(next, true);
     render();
   } catch (error) {
     showBanner(error instanceof Error ? error.message : "Could not remove the calendar link.");
+  }
+}
+
+const persistedRepairs = new Set<string>();
+
+function adoptServerHousehold(next: Household, renderAfter: boolean): void {
+  const dirty: Array<{ id: string; presets: Preset[] }> = [];
+  const people = next.people.map((person) => {
+    const presets = repairCopiedPresets(person.presets);
+    if (presets === person.presets) return person;
+    dirty.push({ id: person.id, presets });
+    return { ...person, presets };
+  });
+  state = dirty.length ? { ...next, people } : next;
+  if (renderAfter) render();
+  if (editingPresets) return;
+  for (const item of dirty) {
+    const key = `${item.id}:${item.presets.map((preset) => `${preset.id}:${preset.message}`).join("|")}`;
+    if (persistedRepairs.has(key)) continue;
+    persistedRepairs.add(key);
+    savePatch(item.id, { presets: item.presets }, undefined, false);
   }
 }
 
@@ -1944,11 +1988,10 @@ function savePatch(id: string, patch: Record<string, unknown>, optimistic?: Part
     .then(async () => {
       const next = await api<Household>(`/api/people/${id}`, { method: "PATCH", body: JSON.stringify(patch) });
       if (seq !== saveSeq) return;
-      state = next;
       pending = null;
       offline = false;
       noteSnapshot(next, true);
-      if (renderAfter && !shouldDeferRender()) render();
+      adoptServerHousehold(next, renderAfter && !shouldDeferRender());
     })
     .catch((error: unknown) => {
       if (seq !== saveSeq) return;
@@ -1963,7 +2006,7 @@ function savePatch(id: string, patch: Record<string, unknown>, optimistic?: Part
 async function reload(): Promise<void> {
   try {
     const next = await api<Household>("/api/household");
-    state = next;
+    adoptServerHousehold(next, false);
     pending = null;
     noteSnapshot(next, true);
     render();
@@ -2231,7 +2274,7 @@ async function startPhotoPick(personId: string): Promise<void> {
       const targetId = pickerOverrideFor;
       pickerOverrideFor = null;
       stopPhotoPick();
-      if (result.household) state = result.household;
+      if (result.household) adoptServerHousehold(result.household, false);
       if (targetId && result.image) {
         const color = state?.people.find((person) => person.id === targetId)?.background.color ?? "#3ea2b1";
         setOverride(targetId, { color, image: result.image, gradient: null });
