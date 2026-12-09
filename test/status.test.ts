@@ -4,31 +4,46 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { createHouseholdServer } from "../src/server.ts";
-import { createStore } from "../src/store.ts";
-import { applyDueNext, repairCopiedPresets, revertExpiredStatuses, snapQuarter } from "../src/status.ts";
+import { createStore, presetField } from "../src/store.ts";
+import { applyDueNext, revertExpiredStatuses, snapQuarter } from "../src/status.ts";
 import type { StoredPerson } from "../src/types.ts";
 
-describe("copied custom presets", () => {
-  it("gives a duplicated status its own name and leaves distinct presets alone", () => {
-    const repaired = repairCopiedPresets([
-      { id: "desk", label: "At my desk", message: "At my desk" },
-      { id: "heads", label: "Heads down", message: "Heads down — message me" },
-      { id: "out", label: "Out", message: "Out of the house" },
-      { id: "call", label: "On a Call", message: "On a Call" },
-      { id: "bite", label: "Delectable", message: "On a Call" },
-      { id: "office", label: "In the office", message: "In the basement office" },
-    ]);
-    assert.equal(repaired.find((preset) => preset.id === "bite")?.message, "Delectable");
-    assert.equal(repaired.find((preset) => preset.id === "call")?.message, "On a Call");
-    assert.equal(repaired.find((preset) => preset.id === "heads")?.message, "Heads down — message me");
-    assert.equal(repaired.find((preset) => preset.id === "out")?.message, "Out of the house");
-    assert.equal(repaired.find((preset) => preset.id === "office")?.message, "In the basement office");
-    assert.equal(repairCopiedPresets(repaired), repaired);
+describe("one preset string", () => {
+  it("keeps the button text when an older preset also stored a different phrase", () => {
+    const heads = presetField({ id: "heads", label: "Heads down", message: "Heads down — message me", interruptibility: "dnd" });
+    const out = presetField({ id: "out", label: "Out", message: "Out of the house", interruptibility: "busy" });
+    const bite = presetField({ id: "bite", label: "Delectable", message: "On a Call", interruptibility: "busy" });
+    const office = presetField({ id: "office", label: "In the office", message: "In the basement office", interruptibility: "busy" });
+    assert.deepEqual(heads, { id: "heads", text: "Heads down", interruptibility: "dnd" });
+    assert.equal(out?.text, "Out");
+    assert.equal(bite?.text, "Delectable");
+    assert.equal(office?.text, "In the office");
+    assert.equal(presetField({ id: "one", text: "Delectable", interruptibility: "busy" })?.text, "Delectable");
   });
 
-  it("keeps a single custom name that was saved as its own phrase", () => {
-    const original = [{ id: "one", label: "Delectable", message: "Delectable" }];
-    assert.equal(repairCopiedPresets(original), original);
+  it("rewrites a saved household so each preset stores that one string", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "household-preset-text-"));
+    const file = path.join(dir, "household.json");
+    await createStore(file).getPublic();
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { people: Array<{ id: string; presets: unknown[] }> };
+    const pat = raw.people.find((person) => person.id === "patrick");
+    if (!pat) throw new Error("missing");
+    pat.presets = [
+      { id: "patrick-heads", label: "Heads down", message: "Heads down — message me", interruptibility: "dnd" },
+      { id: "custom-bite", label: "Delectable", message: "On a Call", interruptibility: "busy" },
+      { id: "patrick-out", label: "Out", message: "Out of the house", interruptibility: "busy" },
+    ];
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const household = await createStore(file).getPublic();
+    const presets = household.people.find((person) => person.id === "patrick")?.presets ?? [];
+    assert.deepEqual(
+      presets.map((preset) => preset.text),
+      ["Heads down", "Delectable", "Out"],
+    );
+    const stored = JSON.parse(fs.readFileSync(file, "utf8")) as { people: Array<{ id: string; presets: Array<Record<string, unknown>> }> };
+    const saved = stored.people.find((person) => person.id === "patrick")?.presets ?? [];
+    assert.equal(saved.every((preset) => typeof preset.text === "string" && !("label" in preset) && !("message" in preset)), true);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 

@@ -1,7 +1,7 @@
 import { overrideShowsDot, viewerBackgroundScope } from "../background.ts";
 import { applyPersonOrder, normalizeOrder } from "../order.ts";
 import { buildAgenda, displayedStatus, formatMinutes, localYmd, prefersDarkInk, upcomingChange } from "../schedule.ts";
-import { normalizeStatusText, repairCopiedPresets } from "../status.ts";
+import { normalizeStatusText } from "../status.ts";
 import { INTERRUPT_ORDER } from "../types.ts";
 import type { Background, DayEvent, Household, Interruptibility, Person, Preset } from "../types.ts";
 
@@ -9,7 +9,7 @@ const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
 const BACKGROUND_BOOK_KEY = "whatsup-viewer-backgrounds-v1";
 const SWATCHES = ["#3ea2b1", "#d17d83", "#41a777", "#d29d22", "#5e9bc9", "#bc7fc6", "#40a49a", "#d6856c"];
-const ASLEEP = { label: "Asleep", message: "Asleep", interruptibility: "dnd" as const };
+const ASLEEP = { text: "Asleep", interruptibility: "dnd" as const };
 
 const INTERRUPT: Record<Interruptibility, { label: string; short: string }> = {
   available: { label: "Available", short: "Available" },
@@ -611,8 +611,8 @@ function panelHtml(person: Person, now: Date): string {
           ${presetChoices(person, "apply-preset", { message: person.message, interruptibility: person.interruptibility })}
           <button class="chip plus" type="button" data-action="start-add-preset" aria-label="New preset">+</button>
           <div class="new-preset" hidden>
-            <label class="field">Preset name
-              <input data-field="new-preset-label" type="text" maxlength="24" placeholder="Name" enterkeyhint="done">
+            <label class="field">Status
+              <input data-field="new-preset-label" type="text" maxlength="140" placeholder="Status" enterkeyhint="done">
             </label>
             <p class="hint">It is added when you leave this field.</p>
           </div>
@@ -662,7 +662,7 @@ function panelHtml(person: Person, now: Date): string {
       ${addForm(now)}
       ${calendarHtml(person, hour12)}
     </details>
-    <details class="fold">
+    <details class="fold" ${editingPresets ? "open" : ""}>
       <summary>Default status</summary>
       <label class="field">Message
         <input data-field="default-message" type="text" maxlength="140" value="${esc(person.defaultMessage)}" placeholder="Open">
@@ -713,29 +713,21 @@ function presetHoldPanel(person: Person): string {
 }
 
 function hasAsleep(person: Person): boolean {
-  return person.presets.some((preset) => preset.label.trim().toLowerCase() === "asleep" || preset.message.trim().toLowerCase() === "asleep");
+  return person.presets.some((preset) => preset.text.trim().toLowerCase() === "asleep");
 }
 
 function sameStatusText(a: string, b: string): boolean {
   return normalizeStatusText(a) === normalizeStatusText(b);
 }
 
-function shownPresets(person: Person): Preset[] {
-  return repairCopiedPresets(person.presets);
-}
-
-/** At most one preset is the current status. A shared message does not light up every name. */
+/** At most one preset is the current status. */
 function selectedPresetId(
-  presets: Array<{ id: string; label: string; message: string; interruptibility: Interruptibility }>,
+  presets: Array<{ id: string; text: string; interruptibility: Interruptibility }>,
   current: { message: string; interruptibility: Interruptibility } | null | undefined,
 ): string | null {
   const message = current?.message.replace(/\s+/g, " ").trim() ?? "";
   if (!current || !message) return null;
-  const matches = presets.filter(
-    (preset) => sameStatusText(preset.message, message) && preset.interruptibility === current.interruptibility,
-  );
-  if (!matches.length) return null;
-  return (matches.find((preset) => sameStatusText(preset.label, message)) ?? matches[0]).id;
+  return presets.find((preset) => sameStatusText(preset.text, message) && preset.interruptibility === current.interruptibility)?.id ?? null;
 }
 
 function presetChoices(
@@ -743,21 +735,20 @@ function presetChoices(
   action = "apply-preset",
   current?: { message: string; interruptibility: Interruptibility } | null,
 ): string {
-  const presets = shownPresets(person);
-  const chosen = selectedPresetId(presets, current);
+  const chosen = selectedPresetId(person.presets, current);
   const builtinSelected =
     !chosen &&
     !hasAsleep(person) &&
     !!current &&
-    sameStatusText(current.message, ASLEEP.message) &&
+    sameStatusText(current.message, ASLEEP.text) &&
     current.interruptibility === ASLEEP.interruptibility;
-  const chips = presets.map((preset) => {
+  const chips = person.presets.map((preset) => {
     const on = preset.id === chosen;
-    return `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.message)}" data-interrupt="${preset.interruptibility}">${esc(preset.label)}</button>`;
+    return `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.text)}" data-interrupt="${preset.interruptibility}">${esc(preset.text)}</button>`;
   });
   if (!hasAsleep(person)) {
     chips.push(
-      `<button class="chip${builtinSelected ? " active" : ""}" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.message}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.label}</button>`,
+      `<button class="chip${builtinSelected ? " active" : ""}" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.text}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.text}</button>`,
     );
   }
   return chips.join("");
@@ -988,7 +979,7 @@ function addPresetFromInput(input: HTMLInputElement, renderAfter = true): void {
   const person = state.people.find((item) => item.id === personId);
   if (!person) return;
   if (input.dataset.adding === "1") return;
-  const label = input.value.replace(/\s+/g, " ").trim().slice(0, 24);
+  const label = input.value.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!label) return;
   input.dataset.adding = "1";
   if (person.presets.length >= 8) {
@@ -998,8 +989,7 @@ function addPresetFromInput(input: HTMLInputElement, renderAfter = true): void {
   const root = input.closest(".panel, .status-edit") ?? input.parentElement;
   const nowRoot = root?.querySelector<HTMLElement>('.status-col[data-side="now"]') ?? root;
   const interruptibility = (nowRoot ? selectedInterrupt(nowRoot, "choose-now-interrupt") : null) ?? person.interruptibility;
-  const message = label;
-  const presets = [...person.presets, { id: uid(), label, message, interruptibility }];
+  const presets = [...person.presets, { id: uid(), text: label, interruptibility }];
   input.value = "";
   savePatch(person.id, { presets }, { presets }, renderAfter);
 }
@@ -1053,13 +1043,7 @@ function onKeyDown(event: KeyboardEvent): void {
   else dismissConfig();
 }
 
-function saveChosenStatus(
-  person: Person,
-  message: string,
-  interruptibility: Interruptibility,
-  addAsleep: boolean,
-  repaired: Preset[] | null = null,
-): void {
+function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility, addAsleep: boolean): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner(statusEditTarget === "next" ? "Type a Next status first." : "Type a status first.");
@@ -1067,12 +1051,10 @@ function saveChosenStatus(
   }
   if (statusEditTarget === "next") {
     const time = document.querySelector<HTMLInputElement>('.status-edit [data-field="edit-time"]')?.value ?? "";
-    saveNextStatus(person, trimmed, interruptibility, time, addAsleep, repaired);
+    saveNextStatus(person, trimmed, interruptibility, time, addAsleep);
     return;
   }
-  const base = repaired ?? person.presets;
-  const added = asleepPreset({ ...person, presets: base }, addAsleep);
-  const presets = added ?? repaired ?? undefined;
+  const presets = asleepPreset(person, addAsleep);
   statusEditId = null;
   savePatch(
     person.id,
@@ -1082,14 +1064,7 @@ function saveChosenStatus(
   showBanner("Saved");
 }
 
-function saveNextStatus(
-  person: Person,
-  message: string,
-  interruptibility: Interruptibility,
-  time: string,
-  addAsleep: boolean,
-  repaired: Preset[] | null = null,
-): void {
+function saveNextStatus(person: Person, message: string, interruptibility: Interruptibility, time: string, addAsleep: boolean): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner("Type a Next status first.");
@@ -1100,9 +1075,7 @@ function saveNextStatus(
     showBanner("Choose a time for Next.");
     return;
   }
-  const base = repaired ?? person.presets;
-  const added = asleepPreset({ ...person, presets: base }, addAsleep);
-  const presets = added ?? repaired ?? undefined;
+  const presets = asleepPreset(person, addAsleep);
   statusEditId = null;
   savePatch(
     person.id,
@@ -1112,18 +1085,13 @@ function saveNextStatus(
   showBanner("Saved");
 }
 
-function choiceFromChip(
-  person: Person,
-  target: HTMLElement,
-): { message: string; interruptibility: Interruptibility; presets: Preset[] | null } | null {
-  const preset = target.dataset.preset ? shownPresets(person).find((item) => item.id === target.dataset.preset) : undefined;
+function choiceFromChip(person: Person, target: HTMLElement): { message: string; interruptibility: Interruptibility } | null {
+  const preset = target.dataset.preset ? person.presets.find((item) => item.id === target.dataset.preset) : undefined;
   const interruptibility = preset?.interruptibility ?? target.dataset.interrupt;
   if (interruptibility !== "available" && interruptibility !== "busy" && interruptibility !== "dnd") return null;
-  const message = (preset?.message ?? target.dataset.message ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
+  const message = (preset?.text ?? target.dataset.message ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
   if (!message) return null;
-  const presets = shownPresets(person);
-  const changed = presets.some((item, index) => item.message !== person.presets[index]?.message);
-  return { message, interruptibility, presets: changed ? presets : null };
+  return { message, interruptibility };
 }
 
 function asleepPreset(person: Person, addAsleep: boolean): Person["presets"] | null {
@@ -1150,7 +1118,7 @@ function othersStatusPanel(person: Person, now: Date): string {
       ${person.presets
         .map(
           (preset) =>
-            `<button class="chip" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`,
+            `<button class="chip" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.text)}</button>`,
         )
         .join("")}
     </div>
@@ -1214,8 +1182,7 @@ function presetsHtml(person: Person): string {
       ${person.presets
         .map(
           (preset) => `<div class="preset-card">
-            <label class="field">Label <input data-field="preset-label" data-preset="${esc(preset.id)}" type="text" maxlength="24" value="${esc(preset.label)}"></label>
-            <label class="field">Message <input data-field="preset-message" data-preset="${esc(preset.id)}" type="text" maxlength="140" value="${esc(preset.message)}"></label>
+            <label class="field">Status <input data-field="preset-text" data-preset="${esc(preset.id)}" type="text" maxlength="140" value="${esc(preset.text)}"></label>
             <div class="mini-picks">
               ${INTERRUPT_ORDER.map(
                 (key) =>
@@ -1231,8 +1198,8 @@ function presetsHtml(person: Person): string {
     <div class="chips">
       ${person.presets
         .map((preset) => {
-          const active = preset.id === selectedPresetId(shownPresets(person), { message: person.message, interruptibility: person.interruptibility });
-          return `<button class="chip${active ? " active" : ""}" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`;
+          const active = preset.id === selectedPresetId(person.presets, { message: person.message, interruptibility: person.interruptibility });
+          return `<button class="chip${active ? " active" : ""}" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.text)}</button>`;
         })
         .join("")}
       <button class="chip" type="button" data-action="save-preset">Add this status</button>
@@ -1484,7 +1451,7 @@ function onClick(event: MouseEvent): void {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
     const time = target.closest(".status-col")?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? nextTimeValue(person.nextAt);
-    saveNextStatus(person, choice.message, choice.interruptibility, time, target.dataset.builtin === "asleep", choice.presets);
+    saveNextStatus(person, choice.message, choice.interruptibility, time, target.dataset.builtin === "asleep");
     return;
   }
   if (action === "start-add-preset") {
@@ -1505,7 +1472,7 @@ function onClick(event: MouseEvent): void {
   if (action === "use-status-choice") {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
-    saveChosenStatus(person, choice.message, choice.interruptibility, target.dataset.builtin === "asleep", choice.presets);
+    saveChosenStatus(person, choice.message, choice.interruptibility, target.dataset.builtin === "asleep");
     return;
   }
   if (action === "clear-next") {
@@ -1550,8 +1517,7 @@ function onClick(event: MouseEvent): void {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
     statusEditId = null;
-    const added = asleepPreset({ ...person, presets: choice.presets ?? person.presets }, target.dataset.builtin === "asleep");
-    const presets = added ?? choice.presets ?? undefined;
+    const presets = asleepPreset(person, target.dataset.builtin === "asleep");
     savePatch(
       person.id,
       { message: choice.message, interruptibility: choice.interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
@@ -1577,8 +1543,7 @@ function onClick(event: MouseEvent): void {
     }
     const created: Preset = {
       id: uid(),
-      label: (person.message || "Preset").slice(0, 24),
-      message: person.message,
+      text: (person.message || "Status").slice(0, 140),
       interruptibility: person.interruptibility,
     };
     const presets = [...person.presets, created];
@@ -1684,15 +1649,15 @@ function onInput(event: Event): void {
     debounce(`live:${personId}`, 350, () => persistDialogEdits(false));
     return;
   }
-  if (field === "preset-label" || field === "preset-message") {
+  if (field === "preset-text") {
     const presetId = target.dataset.preset;
     const person = state.people.find((item) => item.id === personId);
     if (!person || !presetId) return;
+    const text = target.value.replace(/\s+/g, " ").trim().slice(0, 140);
+    if (!text) return;
     const presets = person.presets.map((preset) => {
       if (preset.id !== presetId) return preset;
-      return field === "preset-label"
-        ? { ...preset, label: target.value.slice(0, 24) }
-        : { ...preset, message: target.value.slice(0, 140) };
+      return { ...preset, text };
     });
     patchLocal(personId, { presets });
     debounce(`presets:${personId}`, 400, () => {
@@ -1958,25 +1923,9 @@ async function disconnectCalendar(personId: string): Promise<void> {
   }
 }
 
-const persistedRepairs = new Set<string>();
-
 function adoptServerHousehold(next: Household, renderAfter: boolean): void {
-  const dirty: Array<{ id: string; presets: Preset[] }> = [];
-  const people = next.people.map((person) => {
-    const presets = repairCopiedPresets(person.presets);
-    if (presets === person.presets) return person;
-    dirty.push({ id: person.id, presets });
-    return { ...person, presets };
-  });
-  state = dirty.length ? { ...next, people } : next;
+  state = next;
   if (renderAfter) render();
-  if (editingPresets) return;
-  for (const item of dirty) {
-    const key = `${item.id}:${item.presets.map((preset) => `${preset.id}:${preset.message}`).join("|")}`;
-    if (persistedRepairs.has(key)) continue;
-    persistedRepairs.add(key);
-    savePatch(item.id, { presets: item.presets }, undefined, false);
-  }
 }
 
 function savePatch(id: string, patch: Record<string, unknown>, optimistic?: Partial<Person>, renderAfter = true): void {

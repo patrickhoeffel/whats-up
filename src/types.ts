@@ -17,8 +17,7 @@ export type Background = {
 
 export type Preset = {
   id: string;
-  label: string;
-  message: string;
+  text: string;
   interruptibility: Interruptibility;
 };
 

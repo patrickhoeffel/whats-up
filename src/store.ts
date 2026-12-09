@@ -81,7 +81,12 @@ export function createStore(file: string): Store {
     } catch {
       throw new StoreError(`Could not read household data at ${file}`);
     }
+    const rewrite = !householdPresetsUseOneText(parsed);
     cache = validateStored(parsed);
+    if (rewrite) {
+      cache.revision += 1;
+      writeDisk(file, cache);
+    }
     return cache;
   };
 
@@ -263,11 +268,11 @@ function patrick(): StoredPerson {
     ...nextDefaults(),
     background: { color: "#3ea2b1", image: null, gradient: null },
     presets: [
-      preset("patrick-desk", "At my desk", "At my desk", "available"),
-      preset("patrick-meeting", "In a meeting", "In a meeting", "busy"),
-      preset("patrick-heads", "Heads down", "Heads down — message me", "dnd"),
-      preset("patrick-out", "Out", "Out of the house", "busy"),
-      preset("patrick-asleep", "Asleep", "Asleep", "dnd"),
+      preset("patrick-desk", "At my desk", "available"),
+      preset("patrick-meeting", "In a meeting", "busy"),
+      preset("patrick-heads", "Heads down", "dnd"),
+      preset("patrick-out", "Out", "busy"),
+      preset("patrick-asleep", "Asleep", "dnd"),
     ],
     events: [
       example("patrick-ex-1", "Standup", "09:00", "09:30", "busy"),
@@ -286,7 +291,7 @@ function sue(): StoredPerson {
   return {
     id: "sue",
     name: "Sue",
-    message: "In the basement office",
+    message: "In the office",
     interruptibility: "busy",
     followCalendar: false,
     allowOthersToSetStatus: true,
@@ -295,11 +300,11 @@ function sue(): StoredPerson {
     ...nextDefaults(),
     background: { color: "#d17d83", image: null, gradient: null },
     presets: [
-      preset("sue-office", "In the office", "In the basement office", "busy"),
-      preset("sue-deep", "Deep work", "Deep work — door closed", "dnd"),
-      preset("sue-knock", "Come knock", "Free for a bit — come knock", "available"),
-      preset("sue-up", "Upstairs", "Done in the office", "available"),
-      preset("sue-asleep", "Asleep", "Asleep", "dnd"),
+      preset("sue-office", "In the office", "busy"),
+      preset("sue-deep", "Deep work", "dnd"),
+      preset("sue-knock", "Come knock", "available"),
+      preset("sue-up", "Upstairs", "available"),
+      preset("sue-asleep", "Asleep", "dnd"),
     ],
     events: [
       example("sue-ex-1", "Client work, door closed", "09:30", "12:00", "dnd"),
@@ -333,9 +338,9 @@ function placeholder(
     ...nextDefaults(),
     background: { color, image: null, gradient: null },
     presets: [
-      preset(`${id}-home`, "Home", "Home", "available"),
-      preset(`${id}-out`, "Out", "Out", "busy"),
-      preset(`${id}-asleep`, "Asleep", "Asleep", "dnd"),
+      preset(`${id}-home`, "Home", "available"),
+      preset(`${id}-out`, "Out", "busy"),
+      preset(`${id}-asleep`, "Asleep", "dnd"),
     ],
     events: [],
     examplesCleared: false,
@@ -385,13 +390,8 @@ function blankGoogle(): Pick<
   };
 }
 
-function preset(
-  id: string,
-  label: string,
-  message: string,
-  interruptibility: StoredPerson["interruptibility"],
-): StoredPerson["presets"][number] {
-  return { id, label, message, interruptibility };
+function preset(id: string, text: string, interruptibility: StoredPerson["interruptibility"]): StoredPerson["presets"][number] {
+  return { id, text, interruptibility };
 }
 
 function example(
@@ -625,16 +625,37 @@ function plannedNext(person: Record<string, unknown>): Pick<StoredPerson, "nextM
   return { nextMessage, nextInterruptibility, nextAt };
 }
 
+/** Older presets stored a button label and a separate status phrase. The button text is the one string. */
 export function presetField(value: unknown): Person["presets"][number] | null {
   if (!value || typeof value !== "object") return null;
   const preset = value as Record<string, unknown>;
   if (typeof preset.id !== "string" || !ID_RE.test(preset.id)) return null;
-  const label = cleanText(preset.label, 24);
-  if (!label) return null;
-  const message = cleanText(preset.message, 140);
   const interruptibility = interruptField(preset.interruptibility);
   if (!interruptibility) return null;
-  return { id: preset.id, label, message, interruptibility };
+  const label = cleanText(preset.label, 140);
+  const text = cleanText(preset.text, 140);
+  const message = cleanText(preset.message, 140);
+  const chosen = label || text || message;
+  if (!chosen) return null;
+  return { id: preset.id, text: chosen, interruptibility };
+}
+
+export function presetRecordUsesOneText(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const preset = value as Record<string, unknown>;
+  if (!cleanText(preset.text, 140)) return false;
+  return !("label" in preset) && !("message" in preset);
+}
+
+export function householdPresetsUseOneText(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const people = (data as { people?: unknown }).people;
+  if (!Array.isArray(people)) return false;
+  return people.every((person) => {
+    if (!person || typeof person !== "object") return false;
+    const presets = (person as { presets?: unknown }).presets;
+    return Array.isArray(presets) && presets.every(presetRecordUsesOneText);
+  });
 }
 
 export function eventField(value: unknown, allowGoogle: boolean): DayEvent | null {

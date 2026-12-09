@@ -4,7 +4,7 @@ import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin
 import type { ServiceAccount } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import type { Firestore } from "firebase-admin/firestore";
-import { backgroundField, defaultHousehold, StoreError, toPublic, validateStored, validateViewerBackgrounds } from "./store.ts";
+import { backgroundField, defaultHousehold, householdPresetsUseOneText, StoreError, toPublic, validateStored, validateViewerBackgrounds } from "./store.ts";
 import type { Store } from "./store.ts";
 import type { Background, Household, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
@@ -46,17 +46,19 @@ export function createFirestoreStore(): Store {
     if (!meta.exists || snaps.some((snap) => !snap.exists)) {
       throw new StoreError("Firestore is missing part of the household. Check the household and people documents.");
     }
+    const rawPeople = snaps.map((snap) => snap.data());
+    const presetsChanged = !householdPresetsUseOneText({ people: rawPeople });
     const data = validateStored({
       version: 1,
       revision: meta.get("revision"),
-      people: snaps.map((snap) => snap.data()),
+      people: rawPeople,
       viewerOrders: meta.get("viewerOrders") ?? {},
     });
     const now = new Date();
     const expired = revertExpiredStatuses(data.people, now);
     const appliedNext = applyDueNext(data.people, now);
     const stamped = stampMissingStatusTimes(data.people, now);
-    if (expired || appliedNext || stamped) {
+    if (expired || appliedNext || stamped || presetsChanged) {
       data.revision += 1;
       const batch = firestore.batch();
       batch.set(firestore.doc(META_PATH), { version: 1, revision: data.revision, viewerOrders: data.viewerOrders });
