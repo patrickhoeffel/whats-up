@@ -607,39 +607,14 @@ function panelHtml(person: Person, now: Date): string {
     <div class="status-pair">
       <section class="status-col" data-side="now">
         <h3 class="section-label">Now</h3>
-        <div class="chips">
-          ${presetChoices(person, "apply-preset", { message: person.message, interruptibility: person.interruptibility })}
-          ${presetAdder()}
-        </div>
-        <label class="field">Status
-          <input data-field="message" type="text" maxlength="140" value="${esc(person.message)}" placeholder="What are you doing?">
-        </label>
-        <div class="picks">
-          ${interruptPicksInner("choose-now-interrupt", person.interruptibility)}
-        </div>
-        <label class="field">Starts at
-          <input data-field="now-time" type="time" step="900" data-saved="${esc(nowStartValue(person.statusSetAt))}" value="${esc(nowStartValue(person.statusSetAt))}">
-        </label>
+        ${statusFields(person, "now", "apply-preset")}
       </section>
       <section class="status-col" data-side="next">
         <h3 class="section-label">Next</h3>
-        <div class="chips">
-          ${presetChoices(person, "apply-next-preset", person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null)}
-          ${presetAdder()}
-        </div>
-        <label class="field">Status
-          <input data-field="next-message" type="text" maxlength="140" value="${esc(person.nextMessage ?? "")}" placeholder="What comes next?">
-        </label>
-        <div class="picks">
-          ${interruptPicksInner("choose-next-interrupt", person.nextInterruptibility ?? "available")}
-        </div>
-        <label class="field">Starts at
-          <input data-field="next-time" type="time" step="900" value="${esc(quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt))}">
-        </label>
-        ${person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear</button>` : ""}
+        ${statusFields(person, "next", "apply-next-preset")}
       </section>
     </div>
-    <p class="hint">Changes save as you go. Escape closes this.</p>
+    ${statusEditorHint()}
     <label class="check"><input data-field="show-next" type="checkbox" ${person.showNext !== false ? "checked" : ""}> <span>Show Next on my bar</span></label>
     <label class="check"><input data-field="allow-others" type="checkbox" ${person.allowOthersToSetStatus ? "checked" : ""}> <span>Others can set my status</span></label>
     <h3 class="section-label">Name on the bar</h3>
@@ -684,28 +659,46 @@ function closeButton(action: string): string {
   return `<button class="dialog-x" type="button" data-action="${action}" aria-label="Close"><span aria-hidden="true">×</span></button>`;
 }
 
+function statusEditorHint(): string {
+  return `<p class="hint">Changes save as you go. Escape closes this.</p>`;
+}
+
+/** Presets, status, availability, start time, and Clear. Shared by the full editor and both popups. */
+function statusFields(person: Person, side: "now" | "next", presetAction: string): string {
+  const next = side === "next";
+  const message = next ? (person.nextMessage ?? "") : person.message;
+  const interrupt = next ? (person.nextInterruptibility ?? "available") : person.interruptibility;
+  const current = next ? (person.nextMessage ? { message: person.nextMessage, interruptibility: interrupt } : null) : { message: person.message, interruptibility: person.interruptibility };
+  const timeValue = next ? (quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt)) : nowStartValue(person.statusSetAt);
+  return `<div class="chips">
+      ${presetChoices(person, presetAction, current)}
+      ${presetAdder()}
+    </div>
+    <label class="field">Status
+      <input data-field="${next ? "next-message" : "message"}" type="text" maxlength="140" value="${esc(message)}" placeholder="${next ? "What comes next?" : "What are you doing?"}">
+    </label>
+    <div class="picks">
+      ${interruptPicksInner(next ? "choose-next-interrupt" : "choose-now-interrupt", interrupt)}
+    </div>
+    <label class="field">Starts at
+      <input data-field="${next ? "next-time" : "now-time"}" type="time" step="900" ${next ? "" : `data-saved="${esc(timeValue)}"`} value="${esc(timeValue)}">
+    </label>
+    ${next && person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear</button>` : ""}`;
+}
+
 function presetHoldPanel(person: Person): string {
   const nextMode = statusEditTarget === "next";
-  const message = nextMode ? person.nextMessage ?? "" : person.message;
+  const side = nextMode ? "next" : "now";
   const accent = safeColor(person.background.color);
-  return `<div class="status-edit" role="dialog" aria-modal="true" aria-label="${nextMode ? "Set Next" : "Set Now"}" data-edit-target="${nextMode ? "next" : "now"}" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
+  return `<div class="status-edit" role="dialog" aria-modal="true" aria-label="${nextMode ? "Set Next" : "Set Now"}" data-edit-target="${side}" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
     <div class="dialog-bar">
       <p class="status-edit-title">${nextMode ? "Set Next" : "Set Now"}</p>
       ${closeButton("close-status-edit")}
     </div>
-    ${
-      nextMode
-        ? `<label class="field">Starts at
-      <input data-field="edit-time" type="time" step="900" value="${esc(quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt))}">
-    </label>`
-        : ""
-    }
-    <div class="chips">${presetChoices(person, "use-status-choice", nextMode ? (person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null) : { message: person.message, interruptibility: person.interruptibility })}${presetAdder()}</div>
-    <label class="field">${nextMode ? "Next status" : "Now status"}
-      <input data-field="edit-text" type="text" maxlength="140" value="${esc(message)}" placeholder="${nextMode ? "What comes next?" : "What are you doing?"}">
-    </label>
-    <p class="hint">Changes save as you go. A preset returns you to the board.</p>
-    ${nextMode && person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear Next</button>` : ""}
+    <div class="status-fields" data-side="${side}">
+      ${statusFields(person, side, "use-status-choice")}
+    </div>
+    ${statusEditorHint()}
   </div>`;
 }
 
@@ -888,12 +881,12 @@ function writeNext(person: Person, rawMessage: string, time: string, interruptib
   );
 }
 
-function persistPanel(person: Person, root: HTMLElement, closing: boolean): void {
-  const nowRoot = root.querySelector<HTMLElement>('.status-col[data-side="now"]') ?? root;
-  const messageInput = nowRoot.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field="message"]');
-  const nowTime = nowRoot.querySelector<HTMLInputElement>('[data-field="now-time"]');
-  if (messageInput) writeNow(person, messageInput.value, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime);
-  const nextRoot = root.querySelector<HTMLElement>('.status-col[data-side="next"]');
+function persistStatusSides(person: Person, root: HTMLElement, closing: boolean): void {
+  const nowRoot = root.querySelector<HTMLElement>('[data-side="now"]');
+  const messageInput = nowRoot?.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field="message"]');
+  const nowTime = nowRoot?.querySelector<HTMLInputElement>('[data-field="now-time"]');
+  if (nowRoot && messageInput) writeNow(person, messageInput.value, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime);
+  const nextRoot = root.querySelector<HTMLElement>('[data-side="next"]');
   const nextMessage = nextRoot?.querySelector<HTMLInputElement>('[data-field="next-message"]');
   if (nextRoot && nextMessage) {
     const nextTime = nextRoot.querySelector<HTMLInputElement>('[data-field="next-time"]');
@@ -901,6 +894,10 @@ function persistPanel(person: Person, root: HTMLElement, closing: boolean): void
     const interrupt = selectedInterrupt(nextRoot, "choose-next-interrupt") ?? latestPerson(person).nextInterruptibility ?? person.interruptibility;
     writeNext(person, nextMessage.value, nextTime?.value ?? "", interrupt, closing);
   }
+}
+
+function persistPanel(person: Person, root: HTMLElement, closing: boolean): void {
+  persistStatusSides(person, root, closing);
   const nameInput = root.querySelector<HTMLInputElement>('[data-field="name"]');
   if (nameInput) {
     const name = nameInput.value.replace(/\s+/g, " ").trim().slice(0, 40);
@@ -934,16 +931,7 @@ function persistPanel(person: Person, root: HTMLElement, closing: boolean): void
 }
 
 function persistPopup(person: Person, root: HTMLElement, closing: boolean): void {
-  const text = root.querySelector<HTMLInputElement>('[data-field="edit-text"]');
-  if (!text) return;
-  if (root.dataset.editTarget === "next") {
-    const timeInput = root.querySelector<HTMLInputElement>('[data-field="edit-time"]');
-    if (timeInput) snapTimeField(timeInput);
-    const interrupt = latestPerson(person).nextInterruptibility ?? person.interruptibility;
-    writeNext(person, text.value, timeInput?.value ?? "", interrupt, closing);
-    return;
-  }
-  writeNow(person, text.value, null);
+  persistStatusSides(person, root, closing);
 }
 
 function persistDialogEdits(closing: boolean): void {
@@ -1053,7 +1041,7 @@ function saveChosenStatus(person: Person, message: string, interruptibility: Int
     return;
   }
   if (statusEditTarget === "next") {
-    const time = document.querySelector<HTMLInputElement>('.status-edit [data-field="edit-time"]')?.value ?? "";
+    const time = document.querySelector<HTMLInputElement>('.status-edit [data-field="next-time"]')?.value ?? "";
     saveNextStatus(person, trimmed, interruptibility, time, addAsleep);
     return;
   }
@@ -1345,7 +1333,8 @@ function onClick(event: MouseEvent): void {
   if (suppressClick) {
     suppressClick = false;
     const action = target?.dataset.action;
-    if (action !== "apply-preset" && action !== "close-status-edit" && action !== "use-status-choice" && action !== "save-status-edit" && action !== "start-add-preset") {
+    const popupKeep = action === "apply-preset" || action === "close-status-edit" || action === "use-status-choice" || action === "save-status-edit" || action === "start-add-preset" || action === "choose-now-interrupt" || action === "choose-next-interrupt" || action === "clear-next";
+    if (!popupKeep) {
       event.preventDefault();
       event.stopPropagation();
       return;

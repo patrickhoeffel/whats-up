@@ -532,11 +532,17 @@ select:focus-visible {
 .preset-adder { display: contents; }
 .status-col .new-preset,
 .chips .new-preset { flex: 1 0 100%; }
-.status-col .picks { margin-top: 0; }
+.status-col .picks,
+.status-fields .picks { margin-top: 0; }
+.status-fields { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.status-col .btn.ghost,
+.status-edit .btn.ghost { width: 100%; }
 
 @media (max-width: 520px) {
-  .status-col .picks { grid-template-columns: 1fr; }
-  .status-col .pick {
+  .status-col .picks,
+  .status-fields .picks { grid-template-columns: 1fr; }
+  .status-col .pick,
+  .status-fields .pick {
     flex-direction: row;
     justify-content: flex-start;
     gap: 8px;
