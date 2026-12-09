@@ -717,21 +717,43 @@ function hasAsleep(person: Person): boolean {
   return person.presets.some((preset) => preset.label.trim().toLowerCase() === "asleep" || preset.message.trim().toLowerCase() === "asleep");
 }
 
+function sameStatusText(a: string, b: string): boolean {
+  return a.replace(/\s+/g, " ").trim().toLowerCase() === b.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** At most one preset is the current status. A shared message does not light up every name. */
+function selectedPresetId(
+  presets: Array<{ id: string; label: string; message: string; interruptibility: Interruptibility }>,
+  current: { message: string; interruptibility: Interruptibility } | null | undefined,
+): string | null {
+  const message = current?.message.replace(/\s+/g, " ").trim() ?? "";
+  if (!current || !message) return null;
+  const matches = presets.filter(
+    (preset) => sameStatusText(preset.message, message) && preset.interruptibility === current.interruptibility,
+  );
+  if (!matches.length) return null;
+  return (matches.find((preset) => sameStatusText(preset.label, message)) ?? matches[0]).id;
+}
+
 function presetChoices(
   person: Person,
   action = "apply-preset",
   current?: { message: string; interruptibility: Interruptibility } | null,
 ): string {
-  const matches = (message: string, interruptibility: Interruptibility) =>
-    !!current && current.message.trim() !== "" && current.message === message && current.interruptibility === interruptibility;
+  const chosen = selectedPresetId(person.presets, current);
+  const builtinSelected =
+    !chosen &&
+    !hasAsleep(person) &&
+    !!current &&
+    sameStatusText(current.message, ASLEEP.message) &&
+    current.interruptibility === ASLEEP.interruptibility;
   const chips = person.presets.map((preset) => {
-    const on = matches(preset.message, preset.interruptibility);
+    const on = preset.id === chosen;
     return `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.message)}" data-interrupt="${preset.interruptibility}">${esc(preset.label)}</button>`;
   });
   if (!hasAsleep(person)) {
-    const on = matches(ASLEEP.message, ASLEEP.interruptibility);
     chips.push(
-      `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.message}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.label}</button>`,
+      `<button class="chip${builtinSelected ? " active" : ""}" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.message}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.label}</button>`,
     );
   }
   return chips.join("");
@@ -961,17 +983,18 @@ function addPresetFromInput(input: HTMLInputElement, renderAfter = true): void {
   const personId = input.closest<HTMLElement>("[data-person]")?.dataset.person;
   const person = state.people.find((item) => item.id === personId);
   if (!person) return;
+  if (input.dataset.adding === "1") return;
   const label = input.value.replace(/\s+/g, " ").trim().slice(0, 24);
   if (!label) return;
+  input.dataset.adding = "1";
   if (person.presets.length >= 8) {
     showBanner("Remove a preset first — eight is the limit.");
     return;
   }
   const root = input.closest(".panel, .status-edit") ?? input.parentElement;
-  const messageInput = root?.querySelector<HTMLInputElement>('[data-field="message"], [data-field="edit-text"]');
-  const message = (messageInput?.value ?? person.message).replace(/\s+/g, " ").trim().slice(0, 140) || label;
   const nowRoot = root?.querySelector<HTMLElement>('.status-col[data-side="now"]') ?? root;
   const interruptibility = (nowRoot ? selectedInterrupt(nowRoot, "choose-now-interrupt") : null) ?? person.interruptibility;
+  const message = label;
   const presets = [...person.presets, { id: uid(), label, message, interruptibility }];
   input.value = "";
   savePatch(person.id, { presets }, { presets }, renderAfter);
@@ -1173,7 +1196,7 @@ function presetsHtml(person: Person): string {
     <div class="chips">
       ${person.presets
         .map((preset) => {
-          const active = preset.message === person.message && preset.interruptibility === person.interruptibility;
+          const active = preset.id === selectedPresetId(person.presets, { message: person.message, interruptibility: person.interruptibility });
           return `<button class="chip${active ? " active" : ""}" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`;
         })
         .join("")}
