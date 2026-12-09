@@ -276,12 +276,23 @@ export function upcomingChange(
     | "statusExpiresAt"
     | "defaultMessage"
     | "defaultInterruptibility"
-  >,
+  > & {
+    nextMessage?: string | null;
+    nextInterruptibility?: Interruptibility | null;
+    nextAt?: string | null;
+  },
   now: Date,
 ): UpcomingChange | null {
   const display = displayedStatus(person, now);
-  const candidates: UpcomingChange[] = [];
   const nowMs = now.getTime();
+  if (person.nextMessage && person.nextAt) {
+    const at = Date.parse(person.nextAt);
+    const message = person.nextMessage.trim();
+    if (message && Number.isFinite(at) && at > nowMs) {
+      return { message, interruptibility: person.nextInterruptibility ?? "busy", at: new Date(at) };
+    }
+  }
+  const candidates: UpcomingChange[] = [];
   const nowMin = now.getHours() * 60 + now.getMinutes();
 
     if (!display.fromCalendar && person.statusExpiresAt) {

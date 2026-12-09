@@ -8,14 +8,7 @@ const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
 const BACKGROUND_BOOK_KEY = "whatsup-viewer-backgrounds-v1";
 const SWATCHES = ["#3ea2b1", "#d17d83", "#41a777", "#d29d22", "#5e9bc9", "#bc7fc6", "#40a49a", "#d6856c"];
-const GRADIENTS: Array<[string, string]> = [
-  ["#41a2b0", "#aad3d7"],
-  ["#cf7f84", "#e7c7ca"],
-  ["#44a678", "#a7d6bd"],
-  ["#609bc7", "#e9d16e"],
-  ["#ba80c3", "#e2bfd0"],
-  ["#d4856e", "#e5c6ae"],
-];
+const ASLEEP = { label: "Asleep", message: "Asleep", interruptibility: "dnd" as const };
 
 const INTERRUPT: Record<Interruptibility, { label: string; short: string }> = {
   available: { label: "Available", short: "Available" },
@@ -75,6 +68,8 @@ let editingOrder = false;
 let dragId: string | null = null;
 let dragPointer: number | null = null;
 let statusEditId: string | null = null;
+let statusEditTarget: "now" | "next" = "now";
+let holdWantsNext = false;
 let holdTimer = 0;
 let holdPointer: number | null = null;
 let holdStartX = 0;
@@ -174,14 +169,17 @@ function onPointerDown(event: PointerEvent): void {
   holdPointer = event.pointerId;
   holdStartX = event.clientX;
   holdStartY = event.clientY;
+  holdWantsNext = event.target.closest(".next") !== null;
   window.clearTimeout(holdTimer);
   const personId = bar.dataset.person;
+  const wantsNext = holdWantsNext;
   holdTimer = window.setTimeout(() => {
     holdTimer = 0;
     suppressClick = true;
     pullPointer = null;
     pullReady = false;
     statusEditId = personId;
+    statusEditTarget = wantsNext ? "next" : "now";
     expandedId = null;
     render();
   }, 450);
@@ -570,57 +568,69 @@ function panelHtml(person: Person, now: Date): string {
   const hour12 = effectiveHour12();
   const display = displayedStatus(person, now);
   return `<div class="panel">
-    <label class="check"><input data-field="allow-others" type="checkbox" ${person.allowOthersToSetStatus ? "checked" : ""}> <span>Others can set my status</span></label>
-    <label class="check"><input data-field="show-next" type="checkbox" ${person.showNext !== false ? "checked" : ""}> <span>Show Next on my bar</span></label>
-    <p class="hint">The right side shows what comes next. Turn this off to show only the current status. Everyone sees this choice.</p>
-    ${
-      display.fromCalendar
-        ? `<p class="note">The bar is showing “${esc(display.message)}” from the calendar. The saved message is below.</p>`
-        : ""
-    }
     <div class="panel-top">
-      <label class="field grow">Up to
-        <textarea data-field="message" rows="2" maxlength="140" placeholder="What are you up to?">${esc(person.message)}</textarea>
-      </label>
+      <h3 class="section-label">Now</h3>
       <button class="text-btn" type="button" data-action="collapse">Close</button>
     </div>
-    <div class="picks" role="radiogroup" aria-label="Interruptibility">
-      ${INTERRUPT_ORDER.map((key) => {
-        const selected = person.interruptibility === key;
-        return `<button class="pick" type="button" data-action="pick-interrupt" data-value="${key}" role="radio" aria-checked="${selected ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
-      }).join("")}
-    </div>
-    ${person.statusSetAt ? `<p class="hint">${esc(formatStatusWhen(person.statusSetAt, hour12))}.</p>` : ""}
-    <h3 class="section-label">Default status</h3>
-    <label class="field">Message
-      <input data-field="default-message" type="text" maxlength="140" value="${esc(person.defaultMessage)}" placeholder="Open">
+    ${
+      display.fromCalendar
+        ? `<p class="note">The bar is showing “${esc(display.message)}” from the calendar until that event ends.</p>`
+        : ""
+    }
+    <label class="field">Status
+      <input data-field="message" type="text" maxlength="140" value="${esc(person.message)}" placeholder="What are you doing?">
     </label>
-    <div class="picks" role="radiogroup" aria-label="Default interruptibility">
-      ${INTERRUPT_ORDER.map((key) => {
-        const selected = person.defaultInterruptibility === key;
-        return `<button class="pick" type="button" data-action="default-interrupt" data-value="${key}" role="radio" aria-checked="${selected ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
-      }).join("")}
-    </div>
-    <label class="field">Revert after
-      <input data-field="default-duration" type="number" min="1" max="10080" inputmode="numeric" placeholder="Minutes, blank keeps the status" value="${person.defaultDurationMinutes ?? ""}">
+    ${interruptPicks("pick-interrupt", person.interruptibility, "Now availability")}
+    <button class="btn" type="button" data-action="save-now">Save Now</button>
+    <h3 class="section-label">Next</h3>
+    <label class="field">Status
+      <input data-field="next-message" type="text" maxlength="140" value="${esc(person.nextMessage ?? "")}" placeholder="What comes next?">
     </label>
-    <p class="hint">After this many minutes the status returns to the default. Blank means it stays until someone changes it.</p>
-    ${presetsHtml(person)}
-    <div class="day-head">
-      <h3>Today</h3>
-      <p class="day-title">${esc(dayLabel(now))}</p>
+    <label class="field">Starts at
+      <input data-field="next-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
+    </label>
+    ${interruptPicks("choose-next-interrupt", person.nextInterruptibility ?? "available", "Next availability")}
+    <div class="row">
+      <button class="btn" type="button" data-action="save-next">Save Next</button>
+      ${person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear Next</button>` : ""}
     </div>
-    ${agendaHtml(person, now, hour12)}
-    ${addForm(now)}
-    <h3 class="section-label">Background</h3>
-    ${backgroundControls(person.background, "shared", { google: person.hasPhotos, picking: pickerPersonId === person.id && !pickerOverrideFor })}
-    ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}. <button class="linkish" type="button" data-action="disconnect-google">Disconnect</button></p>` : ""}
+    <h3 class="section-label">Presets</h3>
+    <div class="chips">
+      ${presetChoices(person)}
+      ${hasAsleep(person) ? "" : `<button class="chip" type="button" data-action="add-asleep">Add Asleep</button>`}
+    </div>
+    <p class="hint">Tap a preset to set Now. Hold the Next side of your bar to set Next instead. Asleep means do not disturb.</p>
+    <label class="check"><input data-field="show-next" type="checkbox" ${person.showNext !== false ? "checked" : ""}> <span>Show Next on my bar</span></label>
+    <label class="check"><input data-field="allow-others" type="checkbox" ${person.allowOthersToSetStatus ? "checked" : ""}> <span>Others can set my status</span></label>
     <h3 class="section-label">Name on the bar</h3>
     <label class="field">Shown on the side
       <input data-field="name" type="text" maxlength="40" autocomplete="name" value="${esc(person.name)}">
     </label>
-    <p class="hint">This is the name written on the side of the bar.</p>
-    ${calendarHtml(person, hour12)}
+    <h3 class="section-label">Color</h3>
+    ${backgroundControls(person.background, "shared", { google: person.hasPhotos, picking: pickerPersonId === person.id && !pickerOverrideFor })}
+    ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}. <button class="linkish" type="button" data-action="disconnect-google">Disconnect</button></p>` : ""}
+    <details class="fold">
+      <summary>Calendar</summary>
+      <div class="day-head">
+        <h3>Today</h3>
+        <p class="day-title">${esc(dayLabel(now))}</p>
+      </div>
+      ${agendaHtml(person, now, hour12)}
+      ${addForm(now)}
+      ${calendarHtml(person, hour12)}
+    </details>
+    <details class="fold">
+      <summary>Default status</summary>
+      <label class="field">Message
+        <input data-field="default-message" type="text" maxlength="140" value="${esc(person.defaultMessage)}" placeholder="Open">
+      </label>
+      ${interruptPicks("default-interrupt", person.defaultInterruptibility, "Default availability")}
+      <label class="field">Revert after minutes
+        <input data-field="default-duration" type="number" min="1" max="10080" inputmode="numeric" placeholder="Blank keeps the status" value="${person.defaultDurationMinutes ?? ""}">
+      </label>
+      <p class="hint">After this many minutes the status returns to the default. Blank means it stays.</p>
+      ${presetsHtml(person)}
+    </details>
     <div class="foot">
       <p class="hint">Shared on the household server, so the other phones see it.</p>
       <h3 class="section-label">This phone only</h3>
@@ -631,18 +641,124 @@ function panelHtml(person: Person, now: Date): string {
 }
 
 function presetHoldPanel(person: Person): string {
-  return `<div class="status-edit">
-    <p class="status-edit-title">Set your status</p>
+  const nextMode = statusEditTarget === "next";
+  const message = nextMode ? person.nextMessage ?? "" : person.message;
+  const selected = nextMode ? person.nextInterruptibility ?? "available" : person.interruptibility;
+  return `<div class="status-edit" data-edit-target="${nextMode ? "next" : "now"}">
+    <p class="status-edit-title">${nextMode ? "Set Next" : "Set Now"}</p>
+    <label class="field">${nextMode ? "Next status" : "Now status"}
+      <input data-field="edit-text" type="text" maxlength="140" value="${esc(message)}" placeholder="${nextMode ? "What comes next?" : "What are you doing?"}">
+    </label>
+    ${
+      nextMode
+        ? `<label class="field">Starts at
+      <input data-field="edit-time" type="time" value="${esc(nextTimeValue(person.nextAt))}">
+    </label>`
+        : ""
+    }
     <div class="chips">
-      ${person.presets
-        .map(
-          (preset) =>
-            `<button class="chip" type="button" data-action="apply-preset" data-preset="${esc(preset.id)}">${esc(preset.label)}</button>`,
-        )
-        .join("")}
+      ${presetChoices(person, "use-status-choice")}
     </div>
-    <button class="text-btn" type="button" data-action="close-status-edit">Done</button>
+    ${interruptPicks("choose-edit-interrupt", selected, nextMode ? "Next availability" : "Now availability")}
+    <button class="btn" type="button" data-action="save-status-edit">Save</button>
+    ${nextMode && person.nextMessage ? `<button class="btn ghost" type="button" data-action="clear-next">Clear Next</button>` : ""}
+    <button class="text-btn" type="button" data-action="close-status-edit">Cancel</button>
   </div>`;
+}
+
+function hasAsleep(person: Person): boolean {
+  return person.presets.some((preset) => preset.label.trim().toLowerCase() === "asleep" || preset.message.trim().toLowerCase() === "asleep");
+}
+
+function presetChoices(person: Person, action = "apply-preset"): string {
+  const chips = person.presets.map(
+    (preset) =>
+      `<button class="chip" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.message)}" data-interrupt="${preset.interruptibility}">${esc(preset.label)}</button>`,
+  );
+  if (!hasAsleep(person)) {
+    chips.push(
+      `<button class="chip" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.message}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.label}</button>`,
+    );
+  }
+  return chips.join("");
+}
+
+function interruptPicks(action: string, selected: Interruptibility, label: string): string {
+  return `<div class="picks" role="radiogroup" aria-label="${esc(label)}">
+      ${INTERRUPT_ORDER.map((key) => {
+        const on = selected === key;
+        return `<button class="pick" type="button" data-action="${action}" data-value="${key}" role="radio" aria-checked="${on ? "true" : "false"}" aria-pressed="${on ? "true" : "false"}">${icon(key)}<span>${esc(INTERRUPT[key].label)}</span></button>`;
+      }).join("")}
+    </div>`;
+}
+
+function nextTimeValue(iso: string | null): string {
+  const date = iso ? new Date(iso) : new Date(Date.now() + 60 * 60 * 1000);
+  if (Number.isNaN(date.getTime())) return "21:00";
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+function timeInputToIso(value: string): string | null {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
+  if (!match) return null;
+  const at = new Date();
+  at.setHours(Number(match[1]), Number(match[2]), 0, 0);
+  if (at.getTime() <= Date.now()) at.setDate(at.getDate() + 1);
+  return at.toISOString();
+}
+
+function pressedInterrupt(root: ParentNode | null | undefined, action: string): Interruptibility {
+  const pressed = root?.querySelector<HTMLElement>(`[data-action="${action}"][aria-pressed="true"]`);
+  const value = pressed?.dataset.value;
+  if (value === "available" || value === "busy" || value === "dnd") return value;
+  return "available";
+}
+
+function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility, addAsleep: boolean): void {
+  const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
+  if (!trimmed) {
+    showBanner(statusEditTarget === "next" ? "Type a Next status first." : "Type a status first.");
+    return;
+  }
+  if (statusEditTarget === "next") {
+    const time = document.querySelector<HTMLInputElement>('.status-edit [data-field="edit-time"]')?.value ?? "";
+    saveNextStatus(person, trimmed, interruptibility, time, addAsleep);
+    return;
+  }
+  const presets = asleepPreset(person, addAsleep);
+  statusEditId = null;
+  savePatch(
+    person.id,
+    { message: trimmed, interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
+    { message: trimmed, interruptibility, followCalendar: false, ...(presets ? { presets } : {}) },
+  );
+  showBanner("Saved");
+}
+
+function saveNextStatus(person: Person, message: string, interruptibility: Interruptibility, time: string, addAsleep: boolean): void {
+  const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
+  if (!trimmed) {
+    showBanner("Type a Next status first.");
+    return;
+  }
+  const nextAt = timeInputToIso(time);
+  if (!nextAt) {
+    showBanner("Choose a time for Next.");
+    return;
+  }
+  const presets = asleepPreset(person, addAsleep);
+  statusEditId = null;
+  savePatch(
+    person.id,
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
+  );
+  showBanner("Saved");
+}
+
+function asleepPreset(person: Person, addAsleep: boolean): Person["presets"] | null {
+  if (!addAsleep || hasAsleep(person) || person.presets.length >= 8) return null;
+  return [...person.presets, { id: uid(), ...ASLEEP }];
 }
 
 function othersStatusPanel(person: Person, now: Date): string {
@@ -699,36 +815,17 @@ function backgroundControls(
   options: { google: boolean; picking: boolean },
 ): string {
   const swatchAction = mode === "shared" ? "swatch" : "override-swatch";
-  const gradientAction = mode === "shared" ? "gradient" : "override-gradient";
   const colorField = mode === "shared" ? "color" : "override-color";
-  const fromField = mode === "shared" ? "gradient-from" : "override-gradient-from";
-  const toField = mode === "shared" ? "gradient-to" : "override-gradient-to";
   const photoField = mode === "shared" ? "photo" : "override-photo";
   const removeAction = mode === "shared" ? "remove-photo" : "override-remove-photo";
   const pickAction = mode === "shared" ? "pick-photo" : "override-pick-photo";
   return `<div class="swatches">
       ${SWATCHES.map((color) => {
-        const on = !background.image && !background.gradient && background.color.toLowerCase() === color;
+        const on = !background.image && background.color.toLowerCase() === color;
         return `<button class="swatch" type="button" data-action="${swatchAction}" data-color="${color}" style="background:${color}" aria-label="${color}" aria-pressed="${on ? "true" : "false"}"></button>`;
       }).join("")}
       <label class="swatch" style="background:${esc(background.color)}" aria-label="Custom color">
         <input data-field="${colorField}" type="color" value="${esc(safeColor(background.color))}" aria-label="Custom color">
-      </label>
-    </div>
-    <h3 class="section-label">Gradient</h3>
-    <div class="swatches">
-      ${GRADIENTS.map(([from, to]) => {
-        const current = background.gradient;
-        const on = !background.image && current?.from === from && current?.to === to;
-        return `<button class="swatch gradient" type="button" data-action="${gradientAction}" data-from="${from}" data-to="${to}" style="background:linear-gradient(160deg, ${from}, ${to})" aria-label="Gradient ${from} to ${to}" aria-pressed="${on ? "true" : "false"}"></button>`;
-      }).join("")}
-    </div>
-    <div class="times">
-      <label class="field">From
-        <input data-field="${fromField}" type="color" value="${esc(safeColor(background.gradient?.from ?? background.color))}" aria-label="Gradient start">
-      </label>
-      <label class="field">To
-        <input data-field="${toField}" type="color" value="${esc(safeColor(background.gradient?.to ?? "#e7c7ca"))}" aria-label="Gradient end">
       </label>
     </div>
     <div class="row" style="margin-top:8px">
@@ -887,8 +984,7 @@ function calendarHtml(person: Person, hour12: boolean): string {
     : session.oauthConfigured
       ? `<p class="note">Sign in with Google for this person to load their calendar.</p>`
       : "";
-  return `<details class="fold">
-    <summary>Calendar</summary>
+  return `<div class="stack">
     ${google}
     <p class="note">Without Google sign-in, you can paste a secret iCal address. It is stored on the server, not in the app source.</p>
     ${person.calendarConnected ? `<p class="note">A link is saved.${esc(loaded)}</p>` : ""}
@@ -900,7 +996,7 @@ function calendarHtml(person: Person, hour12: boolean): string {
       ${person.calendarConnected ? `<button class="btn ghost" type="button" data-action="refresh-calendar">Refresh</button>` : ""}
     </div>
     ${person.calendarConnected ? `<button class="linkish" type="button" data-action="disconnect-calendar">Remove link</button>` : ""}
-  </details>`;
+  </div>`;
 }
 
 function onClick(event: MouseEvent): void {
@@ -908,7 +1004,7 @@ function onClick(event: MouseEvent): void {
   if (suppressClick) {
     suppressClick = false;
     const action = target?.dataset.action;
-    if (action !== "apply-preset" && action !== "close-status-edit") {
+    if (action !== "apply-preset" && action !== "close-status-edit" && action !== "use-status-choice" && action !== "save-status-edit") {
       event.preventDefault();
       event.stopPropagation();
       return;
@@ -1002,6 +1098,59 @@ function onClick(event: MouseEvent): void {
     render();
     return;
   }
+  if (action === "choose-edit-interrupt" || action === "choose-next-interrupt") {
+    const group = target.closest(".picks");
+    group?.querySelectorAll<HTMLElement>(`[data-action="${action}"]`).forEach((button) => {
+      const on = button === target;
+      button.setAttribute("aria-pressed", on ? "true" : "false");
+      button.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    return;
+  }
+  if (action === "use-status-choice") {
+    const message = target.dataset.message ?? "";
+    const interruptibility = target.dataset.interrupt;
+    if (interruptibility !== "available" && interruptibility !== "busy" && interruptibility !== "dnd") return;
+    saveChosenStatus(person, message, interruptibility, target.dataset.builtin === "asleep");
+    return;
+  }
+  if (action === "save-status-edit") {
+    const root = target.closest(".status-edit");
+    const message = root?.querySelector<HTMLInputElement>('[data-field="edit-text"]')?.value ?? "";
+    const interruptibility = pressedInterrupt(root, "choose-edit-interrupt");
+    saveChosenStatus(person, message, interruptibility, message.trim().toLowerCase() === "asleep");
+    return;
+  }
+  if (action === "save-now") {
+    const message = target.closest(".panel")?.querySelector<HTMLInputElement>('[data-field="message"]')?.value ?? person.message;
+    savePatch(person.id, { message, followCalendar: false }, { message, followCalendar: false });
+    showBanner("Saved");
+    return;
+  }
+  if (action === "save-next") {
+    const root = target.closest(".panel");
+    const message = root?.querySelector<HTMLInputElement>('[data-field="next-message"]')?.value ?? "";
+    const time = root?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? "";
+    const interruptibility = pressedInterrupt(root, "choose-next-interrupt");
+    saveNextStatus(person, message, interruptibility, time, message.trim().toLowerCase() === "asleep");
+    return;
+  }
+  if (action === "clear-next") {
+    statusEditId = null;
+    savePatch(person.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null });
+    showBanner("Saved");
+    return;
+  }
+  if (action === "add-asleep") {
+    if (person.presets.length >= 8) {
+      showBanner("Remove a preset first — eight is the limit.");
+      return;
+    }
+    const presets = [...person.presets, { id: uid(), ...ASLEEP }];
+    savePatch(person.id, { presets }, { presets });
+    showBanner("Asleep added");
+    return;
+  }
   if (action === "cycle") {
     if (!canSetStatus(person)) return;
     const display = displayedStatus(person, new Date());
@@ -1083,13 +1232,6 @@ function onClick(event: MouseEvent): void {
     setOverride(person.id, { color, image: null, gradient: null });
     return;
   }
-  if (action === "override-gradient") {
-    const from = target.dataset.from;
-    const to = target.dataset.to;
-    if (!from || !to) return;
-    setOverride(person.id, { color: from, image: null, gradient: { from, to } });
-    return;
-  }
   if (action === "override-remove-photo") {
     const background = shownBackground(person);
     setOverride(person.id, { color: background.color, image: null, gradient: background.gradient });
@@ -1103,14 +1245,6 @@ function onClick(event: MouseEvent): void {
     const color = target.dataset.color;
     if (!color) return;
     const background = { color, image: null, gradient: null };
-    savePatch(person.id, { background }, { background });
-    return;
-  }
-  if (action === "gradient") {
-    const from = target.dataset.from;
-    const to = target.dataset.to;
-    if (!from || !to) return;
-    const background = { color: from, image: null, gradient: { from, to } };
     savePatch(person.id, { background }, { background });
     return;
   }
@@ -1601,13 +1735,6 @@ function lighten(hex: string, white: number): string {
 
 function nextInkOf(person: Person): "light" | "dark" {
   if (person.background.image) return "dark";
-  const gradient = person.background.gradient;
-  if (gradient && /^#[0-9a-f]{6}$/i.test(gradient.from) && /^#[0-9a-f]{6}$/i.test(gradient.to)) {
-    const from = lighten(gradient.from, 0.38);
-    const to = lighten(gradient.to, 0.38);
-    if (prefersDarkInk(from) && prefersDarkInk(to)) return "dark";
-    return "light";
-  }
   return prefersDarkInk(lighten(person.background.color, 0.38)) ? "dark" : "light";
 }
 
@@ -1619,12 +1746,6 @@ function nextStyle(person: Person): string {
       : null;
   if (image) {
     return `color:${ink};background-color:${lighten(person.background.color, 0.38)};background-image:linear-gradient(rgba(255,255,255,.55),rgba(255,255,255,.55)),url("${image}");background-size:cover;background-position:center`;
-  }
-  const gradient = person.background.gradient;
-  if (gradient && /^#[0-9a-f]{6}$/i.test(gradient.from) && /^#[0-9a-f]{6}$/i.test(gradient.to)) {
-    const from = lighten(gradient.from, 0.38);
-    const to = lighten(gradient.to, 0.38);
-    return `color:${ink};background-color:${from};background-image:linear-gradient(160deg, ${from}, ${to})`;
   }
   const color = lighten(person.background.color, 0.38);
   return `color:${ink};background-color:${color};background-image:none`;
@@ -1646,13 +1767,6 @@ function safeColor(value: string): string {
 
 function barInk(person: Person): "light" | "dark" {
   if (person.background.image) return "light";
-  const gradient = person.background.gradient;
-  if (gradient) {
-    const fromDark = prefersDarkInk(gradient.from);
-    const toDark = prefersDarkInk(gradient.to);
-    if (fromDark && toDark) return "dark";
-    return "light";
-  }
   return prefersDarkInk(person.background.color) ? "dark" : "light";
 }
 
@@ -1663,16 +1777,6 @@ function barStyle(person: Person): string {
       ? person.background.image
       : null;
   if (image) return `background-color:${color};background-image:linear-gradient(rgba(0,0,0,.28),rgba(0,0,0,.28)),url("${image}")`;
-  const gradient = person.background.gradient;
-  if (gradient) {
-    const from = gradient.from.toLowerCase();
-    const to = gradient.to.toLowerCase();
-    if (/^#[0-9a-f]{6}$/.test(from) && /^#[0-9a-f]{6}$/.test(to)) {
-      const mixed = prefersDarkInk(from) !== prefersDarkInk(to);
-      const wash = mixed ? "linear-gradient(rgba(0,0,0,.35),rgba(0,0,0,.35))," : "";
-      return `background-color:${from};background-image:${wash}linear-gradient(160deg, ${from}, ${to})`;
-    }
-  }
   return `background-color:${color}`;
 }
 

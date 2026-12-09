@@ -1,5 +1,5 @@
 import { normalizeOrder } from "./order.ts";
-import { revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
+import { applyDueNext, revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
 import { applicationDefault, cert, getApps, initializeApp } from "firebase-admin/app";
 import type { ServiceAccount } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
@@ -53,8 +53,9 @@ export function createFirestoreStore(): Store {
     });
     const now = new Date();
     const expired = revertExpiredStatuses(data.people, now);
+    const appliedNext = applyDueNext(data.people, now);
     const stamped = stampMissingStatusTimes(data.people, now);
-    if (expired || stamped) {
+    if (expired || appliedNext || stamped) {
       data.revision += 1;
       const batch = firestore.batch();
       batch.set(firestore.doc(META_PATH), { version: 1, revision: data.revision, viewerOrders: data.viewerOrders });
@@ -91,6 +92,7 @@ export function createFirestoreStore(): Store {
         const draft = structuredClone(data);
         const now = new Date();
         revertExpiredStatuses(draft.people, now);
+        applyDueNext(draft.people, now);
         stampMissingStatusTimes(draft.people, now);
         mutator(draft);
         draft.revision += 1;

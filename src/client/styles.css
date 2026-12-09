@@ -457,6 +457,7 @@ select:focus-visible {
 }
 
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.field input, .field textarea { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 16px; min-height: 44px; color: var(--ink); }
 .field.grow { flex: 1; min-width: 0; }
 
 .panel textarea,

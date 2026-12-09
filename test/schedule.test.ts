@@ -191,6 +191,20 @@ describe("day agenda", () => {
     );
     assert.equal(ignored, null);
     assert.equal(upcomingChange({ ...base, statusExpiresAt: null, events: [] }, now), null);
+    const planned = upcomingChange(
+      {
+        ...base,
+        statusExpiresAt: null,
+        events: [],
+        nextMessage: "Asleep",
+        nextInterruptibility: "dnd",
+        nextAt: new Date(2026, 11, 8, 22, 30).toISOString(),
+      },
+      now,
+    );
+    assert.equal(planned?.message, "Asleep");
+    assert.equal(planned?.interruptibility, "dnd");
+    assert.equal(planned?.at.getHours(), 22);
   });
 });
 

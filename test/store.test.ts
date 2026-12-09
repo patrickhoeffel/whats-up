@@ -63,12 +63,16 @@ describe("household file", () => {
     fs.writeFileSync(file, JSON.stringify(kept));
     const preserved = await createStore(file).getPublic();
     assert.equal(preserved.people[0]?.background.color, "#1a4a58");
-    assert.deepEqual(preserved.people[0]?.background.gradient, { from: "#1a4a58", to: "#7eb8c9" });
+    assert.equal(preserved.people[0]?.background.gradient, null);
     const plain = backgroundField({ color: "#1A4A58", image: null });
     assert.deepEqual(plain, { color: "#1a4a58", image: null, gradient: null });
     const gradient = backgroundField({ color: "#1a4a58", image: null, gradient: { from: "#1A4A58", to: "#E7B3B8" } });
-    assert.deepEqual(gradient, { color: "#1a4a58", image: null, gradient: { from: "#1a4a58", to: "#e7b3b8" } });
-    assert.equal(backgroundField({ color: "#1a4a58", image: null, gradient: { from: "red", to: "#ffffff" } }), null);
+    assert.deepEqual(gradient, { color: "#1a4a58", image: null, gradient: null });
+    assert.deepEqual(backgroundField({ color: "#1a4a58", image: null, gradient: { from: "red", to: "#ffffff" } }), {
+      color: "#1a4a58",
+      image: null,
+      gradient: null,
+    });
     await store.update((data) => {
       const sue = data.people.find((person) => person.id === "sue");
       if (!sue) throw new Error("missing Sue");

@@ -31,6 +31,30 @@ export function stampMissingStatusTimes(people: StoredPerson[], now: Date): bool
   return changed;
 }
 
+/** When a planned Next time has arrived, it becomes the current status. */
+export function applyDueNext(people: StoredPerson[], now: Date): boolean {
+  let changed = false;
+  for (const person of people) {
+    if (!person.nextMessage || !person.nextAt) continue;
+    const at = Date.parse(person.nextAt);
+    if (!Number.isFinite(at) || at > now.getTime()) continue;
+    person.message = person.nextMessage;
+    person.interruptibility = person.nextInterruptibility ?? person.interruptibility;
+    person.statusSetAt = new Date(at).toISOString();
+    const atDefault =
+      person.message === person.defaultMessage && person.interruptibility === person.defaultInterruptibility;
+    person.statusExpiresAt =
+      atDefault || person.defaultDurationMinutes == null
+        ? null
+        : new Date(at + person.defaultDurationMinutes * 60_000).toISOString();
+    person.nextMessage = null;
+    person.nextInterruptibility = null;
+    person.nextAt = null;
+    changed = true;
+  }
+  return changed;
+}
+
 /** Call only when the message or interruptibility actually changed. */
 export function noteStatusChange(person: StoredPerson, now: Date): void {
   person.statusSetAt = now.toISOString();

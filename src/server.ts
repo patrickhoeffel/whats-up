@@ -226,6 +226,25 @@ function applyPatch(person: StoredPerson, body: unknown): void {
     if (typeof patch.showNext !== "boolean") throw new HttpError(400, "showNext is invalid");
     person.showNext = patch.showNext;
   }
+  if ("nextMessage" in patch) {
+    if (patch.nextMessage === null || (typeof patch.nextMessage === "string" && cleanText(patch.nextMessage, 140) === "")) {
+      person.nextMessage = null;
+      person.nextInterruptibility = null;
+      person.nextAt = null;
+    } else {
+      if (typeof patch.nextMessage !== "string") throw new HttpError(400, "Next status is invalid");
+      const nextMessage = cleanText(patch.nextMessage, 140);
+      const nextInterruptibility = patch.nextInterruptibility;
+      if (nextInterruptibility !== "available" && nextInterruptibility !== "busy" && nextInterruptibility !== "dnd") {
+        throw new HttpError(400, "Next needs an availability.");
+      }
+      const at = typeof patch.nextAt === "string" ? Date.parse(patch.nextAt) : Number.NaN;
+      if (!Number.isFinite(at)) throw new HttpError(400, "Next needs a time.");
+      person.nextMessage = nextMessage;
+      person.nextInterruptibility = nextInterruptibility;
+      person.nextAt = new Date(at).toISOString();
+    }
+  }
   if ("background" in patch) {
     const background = backgroundField(patch.background);
     if (!background) throw new HttpError(400, "Background is invalid");

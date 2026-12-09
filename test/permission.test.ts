@@ -62,6 +62,12 @@ describe("who may set a status", () => {
         body: JSON.stringify({ showNext: false }),
       });
       assert.equal(blockedNext.status, 403);
+      const blockedPlan = await fetch(`${base}/api/people/sue`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: patrick },
+        body: JSON.stringify({ nextMessage: "Asleep", nextInterruptibility: "dnd", nextAt: "2026-12-09T03:00:00.000Z" }),
+      });
+      assert.equal(blockedPlan.status, 403);
       const own = await fetch(`${base}/api/people/sue`, {
         method: "PATCH",
         headers: { "content-type": "application/json", cookie: sue },

@@ -5,10 +5,33 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { createHouseholdServer } from "../src/server.ts";
 import { createStore } from "../src/store.ts";
-import { revertExpiredStatuses } from "../src/status.ts";
+import { applyDueNext, revertExpiredStatuses } from "../src/status.ts";
 import type { StoredPerson } from "../src/types.ts";
 
 describe("status time and default", () => {
+  it("turns a due Next into the current status and leaves a future Next alone", () => {
+    const due = {
+      message: "On a call",
+      interruptibility: "busy",
+      defaultMessage: "Open",
+      defaultInterruptibility: "available",
+      defaultDurationMinutes: null,
+      statusSetAt: "2026-12-08T18:00:00.000Z",
+      statusExpiresAt: null,
+      nextMessage: "Asleep",
+      nextInterruptibility: "dnd",
+      nextAt: "2026-12-08T22:00:00.000Z",
+    } as StoredPerson;
+    assert.equal(applyDueNext([due], new Date("2026-12-08T22:05:00.000Z")), true);
+    assert.equal(due.message, "Asleep");
+    assert.equal(due.interruptibility, "dnd");
+    assert.equal(due.nextMessage, null);
+    const waiting = { ...due, message: "Home", nextMessage: "Out", nextInterruptibility: "busy", nextAt: "2026-12-09T02:00:00.000Z" } as StoredPerson;
+    assert.equal(applyDueNext([waiting], new Date("2026-12-08T22:05:00.000Z")), false);
+    assert.equal(waiting.message, "Home");
+    assert.equal(waiting.nextMessage, "Out");
+  });
+
   it("stamps every starter status, and fills a missing stamp the next time the board is read", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "household-stamp-"));
     const file = path.join(dir, "household.json");

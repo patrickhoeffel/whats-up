@@ -68,6 +68,10 @@ export type Person = {
   defaultInterruptibility: Interruptibility;
   /** Minutes until the status returns to the default. Null means no automatic revert. */
   defaultDurationMinutes: number | null;
+  /** Planned status shown on the Next half until nextAt. */
+  nextMessage: string | null;
+  nextInterruptibility: Interruptibility | null;
+  nextAt: string | null;
   /** Gmail address linked to this person. Tokens stay on the server. */
   googleEmail: string | null;
   hasCalendar: boolean;

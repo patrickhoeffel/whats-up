@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { normalizeOrder } from "./order.ts";
-import { revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
+import { applyDueNext, revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
 import type { Background, DayEvent, Household, Person, StoredHousehold, StoredPerson } from "./types.ts";
 import { PERSON_IDS } from "./types.ts";
 
@@ -98,8 +98,9 @@ export function createStore(file: string): Store {
     const data = load();
     const now = new Date();
     const expired = revertExpiredStatuses(data.people, now);
+    const appliedNext = applyDueNext(data.people, now);
     const stamped = stampMissingStatusTimes(data.people, now);
-    if (expired || stamped) {
+    if (expired || appliedNext || stamped) {
       data.revision += 1;
       cache = data;
       writeDisk(file, data);
@@ -226,6 +227,9 @@ export function toPublic(data: StoredHousehold): Household {
       defaultMessage: person.defaultMessage,
       defaultInterruptibility: person.defaultInterruptibility,
       defaultDurationMinutes: person.defaultDurationMinutes,
+      nextMessage: person.nextMessage,
+      nextInterruptibility: person.nextInterruptibility,
+      nextAt: person.nextAt,
       googleEmail: person.googleEmail,
       hasCalendar: person.googleScopes.includes("calendar.readonly"),
       hasPhotos: person.googleScopes.includes("photospicker.mediaitems.readonly"),
@@ -256,12 +260,14 @@ function patrick(): StoredPerson {
     allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
+    ...nextDefaults(),
     background: { color: "#3ea2b1", image: null, gradient: null },
     presets: [
       preset("patrick-desk", "At my desk", "At my desk", "available"),
       preset("patrick-meeting", "In a meeting", "In a meeting", "busy"),
       preset("patrick-heads", "Heads down", "Heads down — message me", "dnd"),
       preset("patrick-out", "Out", "Out of the house", "busy"),
+      preset("patrick-asleep", "Asleep", "Asleep", "dnd"),
     ],
     events: [
       example("patrick-ex-1", "Standup", "09:00", "09:30", "busy"),
@@ -286,12 +292,14 @@ function sue(): StoredPerson {
     allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
+    ...nextDefaults(),
     background: { color: "#d17d83", image: null, gradient: null },
     presets: [
       preset("sue-office", "In the office", "In the basement office", "busy"),
       preset("sue-deep", "Deep work", "Deep work — door closed", "dnd"),
       preset("sue-knock", "Come knock", "Free for a bit — come knock", "available"),
       preset("sue-up", "Upstairs", "Done in the office", "available"),
+      preset("sue-asleep", "Asleep", "Asleep", "dnd"),
     ],
     events: [
       example("sue-ex-1", "Client work, door closed", "09:30", "12:00", "dnd"),
@@ -322,6 +330,7 @@ function placeholder(
     allowOthersToSetStatus: true,
     showNext: true,
     ...statusDefaults(),
+    ...nextDefaults(),
     background: { color, image: null, gradient: null },
     presets: [
       preset(`${id}-home`, "Home", "Home", "available"),
@@ -349,6 +358,10 @@ function statusDefaults(): Pick<
     defaultInterruptibility: "available",
     defaultDurationMinutes: null,
   };
+}
+
+function nextDefaults(): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt"> {
+  return { nextMessage: null, nextInterruptibility: null, nextAt: null };
 }
 
 function blankGoogle(): Pick<
@@ -540,6 +553,7 @@ function validatePerson(value: unknown): StoredPerson {
     defaultMessage,
     defaultInterruptibility,
     defaultDurationMinutes,
+    ...plannedNext(person),
     googleEmail,
     googleSub,
     googleRefreshToken,
@@ -588,18 +602,27 @@ export function backgroundField(value: unknown): Person["background"] | null {
     if (typeof background.image !== "string" || background.image.length > 500_000 || !IMAGE_RE.test(background.image)) return null;
     image = background.image;
   }
-  const gradient = gradientField(background.gradient);
-  if (gradient === undefined) return null;
-  return { color: background.color.toLowerCase(), image, gradient };
+  return { color: background.color.toLowerCase(), image, gradient: null };
 }
 
-function gradientField(value: unknown): Person["background"]["gradient"] | undefined {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "object") return undefined;
-  const gradient = value as { from?: unknown; to?: unknown };
-  if (typeof gradient.from !== "string" || typeof gradient.to !== "string") return undefined;
-  if (!COLOR_RE.test(gradient.from) || !COLOR_RE.test(gradient.to)) return undefined;
-  return { from: gradient.from.toLowerCase(), to: gradient.to.toLowerCase() };
+function plannedNext(person: Record<string, unknown>): Pick<StoredPerson, "nextMessage" | "nextInterruptibility" | "nextAt"> {
+  const nextMessage = person.nextMessage === undefined || person.nextMessage === null ? null : cleanText(person.nextMessage, 140);
+  if (person.nextMessage !== undefined && person.nextMessage !== null && typeof person.nextMessage !== "string") {
+    throw new StoreError("Next status is invalid");
+  }
+  const nextInterruptibility =
+    person.nextInterruptibility === undefined || person.nextInterruptibility === null
+      ? null
+      : interruptField(person.nextInterruptibility);
+  if (person.nextInterruptibility != null && person.nextInterruptibility !== undefined && !nextInterruptibility) {
+    throw new StoreError("Next availability is invalid");
+  }
+  const nextAt = person.nextAt === undefined ? null : stampField(person.nextAt);
+  if (nextAt === undefined) throw new StoreError("Next time is invalid");
+  if (!nextMessage || !nextInterruptibility || !nextAt) {
+    return { nextMessage: null, nextInterruptibility: null, nextAt: null };
+  }
+  return { nextMessage, nextInterruptibility, nextAt };
 }
 
 export function presetField(value: unknown): Person["presets"][number] | null {
