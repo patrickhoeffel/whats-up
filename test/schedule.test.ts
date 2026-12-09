@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildAgenda,
   displayedStatus,
+  prefersDarkInk,
   isAllowedCalendarRedirect,
   isAllowedCalendarUrl,
   occurrencesFromIcs,
@@ -27,6 +28,14 @@ function example(id: string, title: string, startTime: string, endTime: string):
     end: null,
   };
 }
+
+describe("bar ink", () => {
+  it("keeps light text on deep colors and dark text on the brighter palette", () => {
+    assert.equal(prefersDarkInk("#1a4a58"), false);
+    assert.equal(prefersDarkInk("#3ea2b1"), true);
+    assert.equal(prefersDarkInk("#d29d22"), true);
+  });
+});
 
 describe("day agenda", () => {
   it("shows example blocks and the open gap between them", () => {

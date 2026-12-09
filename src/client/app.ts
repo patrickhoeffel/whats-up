@@ -5,14 +5,14 @@ import type { DayEvent, Household, Interruptibility, Person, Preset } from "../t
 
 const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
-const SWATCHES = ["#1a4a58", "#7c3a45", "#245743", "#7a4e16", "#243856", "#5c3d55", "#3f5e62", "#6b3f2a"];
+const SWATCHES = ["#3ea2b1", "#d17d83", "#41a777", "#d29d22", "#5e9bc9", "#bc7fc6", "#40a49a", "#d6856c"];
 const GRADIENTS: Array<[string, string]> = [
-  ["#1a4a58", "#7eb8c9"],
-  ["#7c3a45", "#e7b3b8"],
-  ["#1e3a34", "#8fd0a4"],
-  ["#243856", "#e3c27a"],
-  ["#3d2c4a", "#d7a3c3"],
-  ["#4a2c1a", "#f0c27a"],
+  ["#41a2b0", "#aad3d7"],
+  ["#cf7f84", "#e7c7ca"],
+  ["#44a678", "#a7d6bd"],
+  ["#609bc7", "#e9d16e"],
+  ["#ba80c3", "#e2bfd0"],
+  ["#d4856e", "#e5c6ae"],
 ];
 
 const INTERRUPT: Record<Interruptibility, { label: string; short: string }> = {
@@ -449,7 +449,7 @@ function panelHtml(person: Person, now: Date): string {
         <input data-field="gradient-from" type="color" value="${esc(safeColor(person.background.gradient?.from ?? person.background.color))}" aria-label="Gradient start">
       </label>
       <label class="field">To
-        <input data-field="gradient-to" type="color" value="${esc(safeColor(person.background.gradient?.to ?? "#e7b3b8"))}" aria-label="Gradient end">
+        <input data-field="gradient-to" type="color" value="${esc(safeColor(person.background.gradient?.to ?? "#e7c7ca"))}" aria-label="Gradient end">
       </label>
     </div>
     <div class="row" style="margin-top:8px">
@@ -1019,7 +1019,7 @@ function onChange(event: Event): void {
     const file = target.files[0];
     void compressImage(file)
       .then((image) => {
-        const color = state?.people.find((person) => person.id === personId)?.background.color ?? "#1a4a58";
+        const color = state?.people.find((person) => person.id === personId)?.background.color ?? "#3ea2b1";
         const background = { color, image, gradient: null };
         savePatch(personId, { background }, { background });
       })
@@ -1308,7 +1308,7 @@ function uid(): string {
 }
 
 function safeColor(value: string): string {
-  return /^#[0-9a-f]{6}$/i.test(value) ? value : "#1a4a58";
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : "#3ea2b1";
 }
 
 function barInk(person: Person): "light" | "dark" {

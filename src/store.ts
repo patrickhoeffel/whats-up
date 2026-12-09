@@ -189,7 +189,7 @@ export function defaultHousehold(): StoredHousehold {
   return {
     version: 1,
     revision: 1,
-    people: [patrick(), sue(), placeholder("person-3", "Jon", "#245743", "Home", "available"), placeholder("person-4", "Sam", "#7a4e16", "Out", "busy")],
+    people: [patrick(), sue(), placeholder("person-3", "Jon", "#41a777", "Home", "available"), placeholder("person-4", "Sam", "#d29d22", "Out", "busy")],
     viewerOrders: {},
   };
 }
@@ -203,7 +203,7 @@ function patrick(): StoredPerson {
     followCalendar: false,
     allowOthersToSetStatus: true,
     ...statusDefaults(),
-    background: { color: "#1a4a58", image: null, gradient: null },
+    background: { color: "#3ea2b1", image: null, gradient: null },
     presets: [
       preset("patrick-desk", "At my desk", "At my desk", "available"),
       preset("patrick-meeting", "In a meeting", "In a meeting", "busy"),
@@ -232,7 +232,7 @@ function sue(): StoredPerson {
     followCalendar: false,
     allowOthersToSetStatus: true,
     ...statusDefaults(),
-    background: { color: "#7c3a45", image: null, gradient: null },
+    background: { color: "#d17d83", image: null, gradient: null },
     presets: [
       preset("sue-office", "In the office", "In the basement office", "busy"),
       preset("sue-deep", "Deep work", "Deep work — door closed", "dnd"),

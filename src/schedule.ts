@@ -91,7 +91,8 @@ export function prefersDarkInk(hex: string): boolean {
   const r = lin(parseInt(hex.slice(1, 3), 16) / 255);
   const g = lin(parseInt(hex.slice(3, 5), 16) / 255);
   const b = lin(parseInt(hex.slice(5, 7), 16) / 255);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.62;
+  // Switch to dark ink once it is easier to read than white on this color.
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.2;
 }
 
 export function isAllowedCalendarUrl(raw: string): boolean {
