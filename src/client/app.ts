@@ -469,38 +469,44 @@ function personBar(person: Person): string {
   const nextInk = nextInkOf(painted);
   const showNext = person.showNext !== false;
   const showingSplit = showNext && statusEditId !== person.id && !open;
-  return `<article class="bar${open ? " open" : ""}" data-person="${esc(person.id)}" data-show-next="${showNext ? "true" : "false"}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
-    ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
-    <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
-    ${
-      statusEditId === person.id
-        ? presetHoldPanel(person)
-        : open
-          ? isSelf(person)
-            ? panelHtml(person, now)
-            : canSetStatus(person)
-              ? othersStatusPanel(person, now)
-              : readOnlyPanel(person, now)
-          : `<button class="now" type="button" data-action="toggle" aria-label="${esc(person.name)} now: ${esc(message || "No status")}${since ? `, ${since}` : ""}. Show the day">
+  const nowFace = `<button class="now" type="button" data-action="toggle" aria-label="${esc(person.name)} now: ${esc(message || "No status")}, ${esc(INTERRUPT[display.interruptibility].label)}${since ? `, ${since}` : ""}. Show the day">
             ${showNext ? `<span class="kicker">Now</span>` : ""}
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
             <p class="message${message ? "" : " empty"}">${esc(message || "Add a status")}</p>
             ${since ? `<p class="when">${esc(since)}</p>` : ""}
-          </button>
-          ${
-            showNext
-              ? `<button class="next" type="button" data-action="toggle" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? next.message : "Nothing scheduled")}${next ? `, ${formatAt(next.at, hour12)}` : ""}">
-            <span class="kicker">Next</span>
-            <p class="message${next ? "" : " empty"}">${esc(next ? next.message : "Nothing scheduled")}</p>
-            ${next ? `<p class="when">${esc(formatAt(next.at, hour12))}</p>` : ""}
+          </button>`;
+  const nextFace = showNext
+    ? `<button class="next" type="button" data-action="toggle" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? `${next.message}, ${INTERRUPT[next.interruptibility].label}, ${formatAt(next.at, hour12)}` : "Nothing scheduled")}">
+            <span class="next-copy">
+              <span class="kicker">Next</span>
+              <p class="message${next ? "" : " empty"}">${esc(next ? next.message : "Nothing scheduled")}</p>
+              ${next ? `<p class="when">${esc(formatAt(next.at, hour12))}</p>` : ""}
+            </span>
+            ${next ? `<span class="next-mark" data-state="${next.interruptibility}" aria-hidden="true"><span class="glyph quiet">${icon(next.interruptibility)}</span></span>` : ""}
           </button>`
-              : ""
-          }`
-    }
-    <button class="status-rail" type="button" data-action="cycle" data-next-ink="${showingSplit ? nextInk : ink}" style="${showingSplit ? nextStyle(painted) : ""}" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
+    : "";
+  const availability = `<button class="status-rail" type="button" data-action="cycle" aria-label="${esc(person.name)}, ${esc(INTERRUPT[display.interruptibility].label)}. Change interruptibility">
       <span class="glyph">${icon(display.interruptibility)}</span>
       <span class="word">${esc(INTERRUPT[display.interruptibility].short)}</span>
-    </button>
+    </button>`;
+  const middle =
+    statusEditId === person.id
+      ? `${presetHoldPanel(person)}${availability}`
+      : open
+        ? `${
+            isSelf(person)
+              ? panelHtml(person, now)
+              : canSetStatus(person)
+                ? othersStatusPanel(person, now)
+                : readOnlyPanel(person, now)
+          }${availability}`
+        : showingSplit
+          ? `<div class="now-side">${nowFace}${availability}</div>${nextFace}`
+          : `${nowFace}${availability}`;
+  return `<article class="bar${open ? " open" : ""}${showingSplit ? " split" : ""}" data-person="${esc(person.id)}" data-show-next="${showNext ? "true" : "false"}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
+    ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
+    <button class="name-rail" type="button" data-action="toggle" aria-expanded="${open ? "true" : "false"}" aria-label="${esc(person.name)}. ${open ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
+    ${middle}
   </article>`;
 }
 
