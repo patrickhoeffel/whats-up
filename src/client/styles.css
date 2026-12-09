@@ -253,6 +253,13 @@ select:focus-visible {
 .board.has-open .bar { flex-grow: 0.72; }
 .board.has-open .bar.open { flex-grow: 8.4; }
 
+.board.has-open .bar.open:has(> .panel) {
+  grid-template-columns: 58px minmax(0, 1fr);
+}
+.board.has-open .bar.open:has(> .panel) > .name-rail { grid-column: 1; grid-row: 1; }
+.board.has-open .bar.open:has(> .panel) > .panel { grid-column: 2; grid-row: 1; }
+.board.has-open .bar.open:has(> .panel) > .status-rail { display: none; }
+
 .board.has-open .bar:not(.open) {
   grid-template-columns: minmax(0, 1fr) 68px;
   min-height: 56px;
@@ -492,8 +499,26 @@ select:focus-visible {
 .field input, .field textarea { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 16px; min-height: 44px; color: #1c1917; caret-color: #1c1917; }
 .field.grow { flex: 1; min-width: 0; }
 
-.status-pair { display: flex; flex-direction: column; gap: 16px; }
+.status-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
 .status-col { min-width: 0; }
+.status-col .chips { gap: 4px; }
+.status-col .chip { padding: 6px 8px; font-size: 13px; }
+
+@media (max-width: 520px) {
+  .status-col .picks { grid-template-columns: 1fr; }
+  .status-col .pick {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    text-align: left;
+  }
+}
 
 .panel textarea,
 .panel input[type="text"],
@@ -579,9 +604,9 @@ select:focus-visible {
 
 .pick[aria-checked="true"],
 .mini-picks button[aria-pressed="true"] {
-  background: #1c1917;
-  color: #fff;
-  border-color: #1c1917;
+  background: var(--accent, #3ea2b1);
+  color: var(--accent-ink, #1a1714);
+  border-color: var(--accent, #3ea2b1);
 }
 
 .row-head, .slot-top, .row {
@@ -622,7 +647,11 @@ select:focus-visible {
   font-weight: 650;
 }
 
-.chip.active { background: #1c1917; color: #fff; border-color: #1c1917; }
+.chip.active {
+  background: var(--accent, #3ea2b1);
+  color: var(--accent-ink, #1a1714);
+  border-color: var(--accent, #3ea2b1);
+}
 
 .preset-card {
   background: #fff;
@@ -719,9 +748,11 @@ select:focus-visible {
   font-size: 15px;
 }
 
+.panel .btn:not(.ghost),
+.status-edit .btn:not(.ghost),
 .btn.save {
-  background: var(--accent, #1c1917);
-  color: var(--accent-ink, #fff);
+  background: var(--accent, #3ea2b1);
+  color: var(--accent-ink, #1a1714);
 }
 
 .btn.save:disabled {

@@ -591,7 +591,7 @@ function panelHtml(person: Person, now: Date): string {
       <section class="status-col" data-side="now">
         <h3 class="section-label">Now</h3>
         <div class="chips">
-          ${presetChoices(person, "apply-preset")}
+          ${presetChoices(person, "apply-preset", { message: person.message, interruptibility: person.interruptibility })}
           <button class="chip plus" type="button" data-action="start-add-preset" aria-label="New preset">+</button>
         </div>
         <div class="new-preset" hidden>
@@ -609,7 +609,7 @@ function panelHtml(person: Person, now: Date): string {
       </section>
       <section class="status-col" data-side="next">
         <h3 class="section-label">Next</h3>
-        <div class="chips">${presetChoices(person, "apply-next-preset")}</div>
+        <div class="chips">${presetChoices(person, "apply-next-preset", person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null)}</div>
         <label class="field">Status
           <input data-field="next-message" type="text" maxlength="140" value="${esc(person.nextMessage ?? "")}" placeholder="What comes next?">
         </label>
@@ -683,7 +683,7 @@ function presetHoldPanel(person: Person): string {
     </label>`
         : ""
     }
-    <div class="chips">${presetChoices(person, "use-status-choice")}</div>
+    <div class="chips">${presetChoices(person, "use-status-choice", nextMode ? (person.nextMessage ? { message: person.nextMessage, interruptibility: person.nextInterruptibility ?? "available" } : null) : { message: person.message, interruptibility: person.interruptibility })}</div>
     <label class="field">${nextMode ? "Next status" : "Now status"}
       <input data-field="edit-text" type="text" maxlength="140" value="${esc(message)}" placeholder="${nextMode ? "What comes next?" : "What are you doing?"}">
     </label>
@@ -696,14 +696,21 @@ function hasAsleep(person: Person): boolean {
   return person.presets.some((preset) => preset.label.trim().toLowerCase() === "asleep" || preset.message.trim().toLowerCase() === "asleep");
 }
 
-function presetChoices(person: Person, action = "apply-preset"): string {
-  const chips = person.presets.map(
-    (preset) =>
-      `<button class="chip" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.message)}" data-interrupt="${preset.interruptibility}">${esc(preset.label)}</button>`,
-  );
+function presetChoices(
+  person: Person,
+  action = "apply-preset",
+  current?: { message: string; interruptibility: Interruptibility } | null,
+): string {
+  const matches = (message: string, interruptibility: Interruptibility) =>
+    !!current && current.message.trim() !== "" && current.message === message && current.interruptibility === interruptibility;
+  const chips = person.presets.map((preset) => {
+    const on = matches(preset.message, preset.interruptibility);
+    return `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.message)}" data-interrupt="${preset.interruptibility}">${esc(preset.label)}</button>`;
+  });
   if (!hasAsleep(person)) {
+    const on = matches(ASLEEP.message, ASLEEP.interruptibility);
     chips.push(
-      `<button class="chip" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.message}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.label}</button>`,
+      `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.message}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.label}</button>`,
     );
   }
   return chips.join("");
@@ -907,6 +914,21 @@ function dismissConfig(): void {
   editingPresets = false;
   editingEventId = null;
   render();
+}
+
+function closeIfOutside(raw: Element): boolean {
+  if (!state) return false;
+  if (statusEditId) {
+    if (raw.closest(".status-edit")) return false;
+    dismissPopup();
+    return true;
+  }
+  if (expandedId) {
+    if (raw.closest(".panel")) return false;
+    dismissConfig();
+    return true;
+  }
+  return false;
 }
 
 function onKeyDown(event: KeyboardEvent): void {
@@ -1210,7 +1232,8 @@ function calendarHtml(person: Person, hour12: boolean): string {
 }
 
 function onClick(event: MouseEvent): void {
-  const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-action]") : null;
+  const raw = event.target instanceof Element ? event.target : null;
+  const target = raw?.closest<HTMLElement>("[data-action]") ?? null;
   if (suppressClick) {
     suppressClick = false;
     const action = target?.dataset.action;
@@ -1220,6 +1243,7 @@ function onClick(event: MouseEvent): void {
       return;
     }
   }
+  if (raw && closeIfOutside(raw)) return;
   if (!target || !state) return;
   const action = target.dataset.action;
   const personId = target.closest<HTMLElement>("[data-person]")?.dataset.person;
