@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeOrder } from "./order.ts";
 import { applyDueNext, revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
 import type { Background, Block, DayEvent, Household, Person, Routines, StoredHousehold, StoredPerson } from "./types.ts";
-import { PERSON_IDS } from "./types.ts";
+import { MAX_PRESETS, PERSON_IDS } from "./types.ts";
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -517,7 +517,7 @@ function validatePerson(value: unknown): StoredPerson {
   if (typeof showNext !== "boolean") throw new StoreError("showNext is invalid");
   const background = backgroundField(person.background);
   if (!background) throw new StoreError("Background is invalid");
-  if (!Array.isArray(person.presets) || person.presets.length > 8) throw new StoreError("Presets are invalid");
+  if (!Array.isArray(person.presets) || person.presets.length > MAX_PRESETS) throw new StoreError("Presets are invalid");
   const presets = person.presets.map((preset) => {
     const parsed = presetField(preset);
     if (!parsed) throw new StoreError("A preset is invalid");

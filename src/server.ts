@@ -30,7 +30,7 @@ import {
   StoreError,
 } from "./store.ts";
 import type { DayEvent, StoredHousehold, StoredPerson } from "./types.ts";
-import { PERSON_IDS } from "./types.ts";
+import { MAX_PRESETS, PERSON_IDS } from "./types.ts";
 import type { Store } from "./store.ts";
 import { appVersion, loadAppVersion } from "./version.ts";
 
@@ -300,7 +300,7 @@ function applyPatch(person: StoredPerson, body: unknown): void {
     person.background = background;
   }
   if ("presets" in patch) {
-    if (!Array.isArray(patch.presets) || patch.presets.length > 8) throw new HttpError(400, "Presets are invalid");
+    if (!Array.isArray(patch.presets) || patch.presets.length > MAX_PRESETS) throw new HttpError(400, "Presets are invalid");
     person.presets = patch.presets.map((item) => {
       const preset = presetField(item);
       if (!preset) throw new HttpError(400, "A preset is invalid");

@@ -11,6 +11,9 @@ export type Background = {
   imageName?: string | null;
 };
 
+/** How many presets one person can keep. */
+export const MAX_PRESETS = 12;
+
 export type Preset = {
   id: string;
   text: string;
