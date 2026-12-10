@@ -58,22 +58,34 @@ select:focus-visible {
   .stage { width: min(100%, 960px); }
 }
 
+/* Two columns: who and the buttons on the left, wrapping as needed; the clock on the right, never wrapping. */
 .who {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: center;
-  justify-content: space-between;
+  align-items: start;
   padding: 8px 10px 0;
   font-size: 12px;
   line-height: 1.35;
 }
 
+.who-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
 .who-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
 
-.clock-wrap { position: relative; margin-left: auto; display: flex; flex-direction: column; align-items: center; gap: 2px; }
-/* Beside the buttons, the clock sits right after them; alone, it still goes to the right. */
-.who-actions + .clock-wrap { margin-left: 0; }
+.clock-wrap { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+
+/* On a phone the email would push the buttons onto more lines. The name is enough. */
+@media (max-width: 600px) {
+  .who-email { display: none; }
+}
 
 .clock-tip {
   display: none;
