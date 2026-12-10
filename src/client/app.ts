@@ -15,8 +15,8 @@ import {
 } from "../schedule.ts";
 import type { DayRow, DisplayedStatus, Segment } from "../schedule.ts";
 import { normalizeStatusText } from "../status.ts";
-import { INTERRUPT_ORDER, MAX_PRESETS } from "../types.ts";
-import type { Background, DayEvent, Household, Interruptibility, Person } from "../types.ts";
+import { INTERRUPT_ORDER, MAX_NOTE, MAX_PRESETS } from "../types.ts";
+import type { Background, Block, DayEvent, Household, Interruptibility, Person } from "../types.ts";
 
 const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
@@ -808,18 +808,20 @@ function personBar(person: Person): string {
     const primary = segments[current + offset];
     if (primary) return peekBar(person, painted, ink, nameRail, showNext, primary, segments[current + offset + 1] ?? null, now, hour12);
   }
-  const nowFace = `<button class="now" type="button" data-action="${quick ? "quick-now" : "toggle"}" aria-label="${esc(person.name)} now: ${esc(message || "No status")}, ${esc(INTERRUPT[display.interruptibility].label)}${since ? `, ${since}` : ""}. ${quick ? "Set Now" : "Show the day"}">
+  const nowFace = `<button class="now" type="button" data-action="${quick ? "quick-now" : "toggle"}" aria-label="${esc(person.name)} now: ${esc(message || "No status")}, ${esc(INTERRUPT[display.interruptibility].label)}${since ? `, ${since}` : ""}${display.note ? `. ${esc(display.note)}` : ""}. ${quick ? "Set Now" : "Show the day"}">
             ${showNext ? `<span class="kicker">Now</span>` : ""}
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
             <p class="message${message ? "" : " empty"}">${esc(message || "Add a status")}</p>
             ${since ? `<p class="when">${esc(since)}</p>` : ""}
+            ${cardNote(display.note)}
           </button>`;
   const nextFace = showNext
-    ? `<button class="next" type="button" data-action="${quick ? "quick-next" : "toggle"}" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? `${next.message}, ${INTERRUPT[next.interruptibility].label}, ${nextWhen}` : "Nothing scheduled")}">
+    ? `<button class="next" type="button" data-action="${quick ? "quick-next" : "toggle"}" data-next-ink="${nextInk}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} next: ${esc(next ? `${next.message}, ${INTERRUPT[next.interruptibility].label}, ${nextWhen}${next.note ? `. ${next.note}` : ""}` : "Nothing scheduled")}">
             <span class="next-copy">
               <span class="kicker">Next</span>
               <p class="message${next ? "" : " empty"}">${esc(next ? next.message : "Nothing scheduled")}</p>
               ${next ? `<p class="when">${esc(nextWhen)}</p>` : ""}
+              ${cardNote(next?.note)}
             </span>
             ${next ? `<span class="next-mark" data-state="${next.interruptibility}" aria-hidden="true"><span class="glyph quiet">${icon(next.interruptibility)}</span></span>` : ""}
           </button>`
@@ -857,6 +859,11 @@ function personBar(person: Person): string {
   </article>`;
 }
 
+/** A block's note, at the bottom of a face on the bar. */
+function cardNote(note: string | undefined): string {
+  return note ? `<p class="card-note">${esc(note)}</p>` : "";
+}
+
 /**
  * A bar swiped away from now: the item it landed on, and the one after it on the Next side.
  * Tapping either side returns to now.
@@ -877,11 +884,12 @@ function peekBar(
   const when = (segment: Segment) =>
     segment.end ? timeRange(segment.start, segment.end, hour12) : label(segment) === "Later" ? formatAt(segment.start, hour12) : formatSince(segment.start.toISOString(), hour12);
   const describe = (segment: Segment) =>
-    `${label(segment)}: ${segment.message || "No status"}, ${INTERRUPT[segment.interruptibility].label}, ${when(segment)}`;
+    `${label(segment)}: ${segment.message || "No status"}, ${INTERRUPT[segment.interruptibility].label}, ${when(segment)}${segment.note ? `. ${segment.note}` : ""}`;
   const face = `<button class="now" type="button" data-action="peek-reset" aria-label="${esc(person.name)} ${esc(describe(primary))}. Back to now">
             <span class="kicker">${label(primary)}</span>
             <p class="message${primary.message ? "" : " empty"}">${esc(primary.message || "No status")}</p>
             <p class="when">${esc(when(primary))}</p>
+            ${cardNote(primary.note)}
           </button>`;
   const rail = `<div class="status-rail" role="img" aria-label="${esc(INTERRUPT[primary.interruptibility].label)}">
       <span class="glyph">${icon(primary.interruptibility)}</span>
@@ -893,6 +901,7 @@ function peekBar(
               <span class="kicker">${secondary ? label(secondary) : "Later"}</span>
               <p class="message${secondary ? "" : " empty"}">${esc(secondary ? secondary.message || "No status" : "Nothing after this")}</p>
               ${secondary ? `<p class="when">${esc(when(secondary))}</p>` : ""}
+              ${cardNote(secondary?.note)}
             </span>
             ${secondary ? `<span class="next-mark" data-state="${secondary.interruptibility}" aria-hidden="true"><span class="glyph quiet">${icon(secondary.interruptibility)}</span></span>` : ""}
           </button>`
@@ -1814,6 +1823,7 @@ function agendaRow(row: {
   start: string;
   end: string;
   title: string;
+  note?: string;
   pills: string;
   interrupt: Interruptibility | null;
   editable: boolean;
@@ -1821,7 +1831,7 @@ function agendaRow(row: {
 }): string {
   return `<div class="agenda-row${row.cls ? ` ${row.cls}` : ""}" role="row">
       <span class="when" role="cell"><span>${esc(row.start)}</span>${row.end ? `<span class="until">${esc(row.end)}</span>` : ""}</span>
-      <span class="what-cell" role="cell"><span class="what">${esc(row.title)}</span>${row.pills ? `<span class="pills">${row.pills}</span>` : ""}</span>
+      <span class="what-cell" role="cell"><span class="what">${esc(row.title)}</span>${row.note ? `<span class="what-note">${esc(row.note)}</span>` : ""}${row.pills ? `<span class="pills">${row.pills}</span>` : ""}</span>
       <span class="avail" role="cell">${row.interrupt ? `${icon(row.interrupt)}<span>${esc(INTERRUPT[row.interrupt].short)}</span>` : ""}</span>
       ${row.editable ? `<span class="act" role="cell">${row.action ?? ""}</span>` : ""}
     </div>`;
@@ -1860,6 +1870,7 @@ function blockRow(person: Person, row: BlockRow, hour12: boolean, list: DayList 
     start: formatMinutes(row.startClock, hour12),
     end: formatMinutes(row.endClock, hour12),
     title: span.title,
+    note: span.note,
     pills,
     interrupt: span.interruptibility,
     editable: list !== null,
@@ -1873,7 +1884,7 @@ function blockRow(person: Person, row: BlockRow, hour12: boolean, list: DayList 
  */
 function copyMenu(row: BlockRow, list: DayList): string {
   const span = row.span;
-  const data = `data-title="${esc(span.title)}" data-start="${minutesToHm(row.startClock)}" data-end="${minutesToHm(row.endClock)}" data-interrupt="${span.interruptibility}"`;
+  const data = `data-title="${esc(span.title)}" data-note="${esc(span.note)}" data-start="${minutesToHm(row.startClock)}" data-end="${minutesToHm(row.endClock)}" data-interrupt="${span.interruptibility}"`;
   const dated = list === "today";
   const from = dated ? new Date(span.startMs) : new Date();
   const shift = (days: number) => localYmd(new Date(from.getFullYear(), from.getMonth(), from.getDate() + days));
@@ -1906,10 +1917,11 @@ function editRow(person: Person, id: string, list: DayList): string {
   const start = event?.startTime ?? block?.startTime ?? "09:00";
   const end = event?.endTime ?? block?.endTime ?? "10:00";
   const interruptibility = event?.interruptibility ?? block?.interruptibility ?? "busy";
+  const note = event?.note ?? block?.note ?? "";
   const chips = presetChoices(person, "fill-block", { message: title, interruptibility });
   return `<div class="agenda-row editing" role="row"><form class="stack" role="cell" data-edit-event="${esc(id)}" data-list="${list}">
     ${chips ? `<div class="chips">${chips}</div>` : ""}
-    ${blockFields(title, start, end, interruptibility)}
+    ${blockFields(title, start, end, interruptibility, note)}
     <div class="actions">
       <button class="btn" type="submit">Done</button>
       ${list === "today" && dayOffset === 0 ? `<button class="btn ghost" type="button" data-action="use-event" data-message="${esc(title)}" data-interrupt="${interruptibility}">Use as status</button>` : ""}
@@ -1918,7 +1930,7 @@ function editRow(person: Person, id: string, list: DayList): string {
   </form></div>`;
 }
 
-function blockFields(title: string, start: string, end: string, interruptibility: Interruptibility): string {
+function blockFields(title: string, start: string, end: string, interruptibility: Interruptibility, note: string): string {
   return `<input name="title" type="text" maxlength="140" value="${esc(title)}" placeholder="What's happening" autocomplete="off" aria-label="What's happening">
     <div class="times">
       <label class="field">Starts <input name="start" data-field="block-time" type="time" step="900" value="${esc(quarterClock(start) ?? start)}" required></label>
@@ -1926,7 +1938,10 @@ function blockFields(title: string, start: string, end: string, interruptibility
     </div>
     <select name="interrupt" aria-label="Availability">${INTERRUPT_ORDER.map(
       (key) => `<option value="${key}"${key === interruptibility ? " selected" : ""}>${esc(INTERRUPT[key].label)}</option>`,
-    ).join("")}</select>`;
+    ).join("")}</select>
+    <label class="field">Note
+      <input name="note" type="text" maxlength="${MAX_NOTE}" value="${esc(note)}" placeholder="Optional. Shown at the bottom of your bar" autocomplete="off">
+    </label>`;
 }
 
 /** One form for all three lists. A preset fills it in. */
@@ -1959,7 +1974,7 @@ function addForm(person: Person, now: Date): string {
   return `<form class="add-form" data-add-event data-list="${dayTab}" data-date="${dayTab === "today" ? localYmd(day) : ""}">
     <h3 class="section-label">Add a block to ${esc(label)}</h3>
     ${chips ? `<div class="chips">${chips}</div>` : ""}
-    ${blockFields("", minutesToHm(startMin), minutesToHm((startMin + 60) % (24 * 60)), "busy")}
+    ${blockFields("", minutesToHm(startMin), minutesToHm((startMin + 60) % (24 * 60)), "busy", "")}
     <button class="btn" type="submit">Add to ${label}</button>
     <p class="hint">An end time before the start runs into the next day.</p>
   </form>`;
@@ -2534,6 +2549,7 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
   }
   const interruptRaw = String(data.get("interrupt") || "");
   const interruptibility: Interruptibility = interruptRaw === "available" || interruptRaw === "dnd" ? interruptRaw : "busy";
+  const note = String(data.get("note") || "").replace(/\s+/g, " ").trim().slice(0, MAX_NOTE);
   const start = quarterClock(String(data.get("start") || "")) ?? "";
   const end = quarterClock(String(data.get("end") || "")) ?? "";
   if (parseHm(start) === null || parseHm(end) === null || start === end) {
@@ -2556,15 +2572,23 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
     const existing = existingId ? events.find((item) => item.id === existingId) : undefined;
     if (existingId && !existing) return;
     if (existing) {
-      if (existing.title === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) {
+      if (
+        existing.title === title &&
+        existing.startTime === start &&
+        existing.endTime === end &&
+        existing.interruptibility === interruptibility &&
+        (existing.note ?? "") === note
+      ) {
         closeUnchanged();
         return;
       }
-      events = events.map((item) => (item.id === existing.id ? { ...item, title, startTime: start, endTime: end, interruptibility, allDay: false } : item));
+      events = events.map((item) =>
+        item.id === existing.id ? withNote({ ...item, title, startTime: start, endTime: end, interruptibility, allDay: false }, note) : item,
+      );
     } else {
       events = [
         ...events,
-        {
+        withNote({
           id: uid(),
           title,
           allDay: false,
@@ -2576,7 +2600,7 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
           endTime: end,
           start: null,
           end: null,
-        },
+        }, note),
       ];
     }
     if (mode === "submit" && existingId) editingEventId = null;
@@ -2587,21 +2611,33 @@ function commitEventForm(form: HTMLFormElement, mode: "submit" | "live" | "close
   const existing = existingId ? blocks.find((item) => item.id === existingId) : undefined;
   if (existingId && !existing) return;
   if (existing) {
-    if (existing.text === title && existing.startTime === start && existing.endTime === end && existing.interruptibility === interruptibility) {
+    if (
+      existing.text === title &&
+      existing.startTime === start &&
+      existing.endTime === end &&
+      existing.interruptibility === interruptibility &&
+      (existing.note ?? "") === note
+    ) {
       closeUnchanged();
       return;
     }
-    blocks = blocks.map((item) => (item.id === existing.id ? { ...item, text: title, startTime: start, endTime: end, interruptibility } : item));
+    blocks = blocks.map((item) => (item.id === existing.id ? withNote({ ...item, text: title, startTime: start, endTime: end, interruptibility }, note) : item));
   } else {
     if (blocks.length >= 24) {
       showBanner("Remove a block first. One routine holds 24.");
       return;
     }
-    blocks = [...blocks, { id: uid(), text: title, interruptibility, startTime: start, endTime: end }];
+    blocks = [...blocks, withNote({ id: uid(), text: title, interruptibility, startTime: start, endTime: end }, note)];
   }
   const routines = { ...person.routines, [list]: blocks };
   if (mode === "submit" && existingId) editingEventId = null;
   savePatch(person.id, { routines }, { routines }, mode === "submit");
+}
+
+/** A block with this note, or with none when it is blank. */
+function withNote<T extends Block | DayEvent>(item: T, note: string): T {
+  const { note: _old, ...rest } = item;
+  return (note ? { ...rest, note } : rest) as T;
 }
 
 /** Adds a copy of a block to a date or a routine. The same block already there is left alone. */
@@ -2610,6 +2646,7 @@ function copyBlock(person: Person, target: HTMLElement): void {
   const startTime = target.dataset.start ?? "";
   const endTime = target.dataset.end ?? "";
   const raw = target.dataset.interrupt;
+  const note = (target.dataset.note ?? "").trim().slice(0, MAX_NOTE);
   const to = target.dataset.to ?? "";
   const label = target.textContent?.trim() ?? "";
   if (!title || parseHm(startTime) === null || parseHm(endTime) === null || startTime === endTime) return;
@@ -2623,7 +2660,7 @@ function copyBlock(person: Person, target: HTMLElement): void {
       render();
       return;
     }
-    const added: DayEvent = {
+    const added: DayEvent = withNote({
       id: uid(),
       title,
       allDay: false,
@@ -2635,7 +2672,7 @@ function copyBlock(person: Person, target: HTMLElement): void {
       endTime,
       start: null,
       end: null,
-    };
+    }, note);
     const next = [...events, added];
     savePatch(person.id, { events: next }, { events: mergeGoogle(person, next) });
     showBanner(`Copied to ${label.toLowerCase()}.`);
@@ -2653,7 +2690,7 @@ function copyBlock(person: Person, target: HTMLElement): void {
     render();
     return;
   }
-  const routines = { ...person.routines, [to]: [...blocks, { id: uid(), text: title, interruptibility, startTime, endTime }] };
+  const routines = { ...person.routines, [to]: [...blocks, withNote({ id: uid(), text: title, interruptibility, startTime, endTime }, note)] };
   savePatch(person.id, { routines }, { routines });
   showBanner(`Copied to ${label.toLowerCase()}.`);
 }
