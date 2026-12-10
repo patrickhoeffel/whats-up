@@ -30,7 +30,12 @@ export type Block = {
   interruptibility: Interruptibility;
   startTime: string;
   endTime: string;
+  /** Shown at the bottom of the bar while this block is on it. */
+  note?: string;
 };
+
+/** Shown under a block's time on the bar. */
+export const MAX_NOTE = 200;
 
 /** One day plan for Monday to Friday and one for Saturday and Sunday. */
 export type Routines = {
@@ -58,6 +63,8 @@ export type DayEvent = {
   endTime: string | null;
   start: string | null;
   end: string | null;
+  /** A note on a manual block, shown at the bottom of the bar. Calendar events have none. */
+  note?: string;
 };
 
 export type Person = {

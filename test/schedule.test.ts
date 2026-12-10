@@ -70,6 +70,39 @@ function handSet(message: string, setAt: Date, expiresAt: Date | null): Partial<
   return { message, interruptibility: "busy", statusSetAt: setAt.toISOString(), statusExpiresAt: expiresAt?.toISOString() ?? null };
 }
 
+describe("block notes", () => {
+  it("show with their block, now and next, and keep apart two blocks with the same words", () => {
+    const plan = person({
+      ...handSet("Open", at(8), null),
+      message: "Open",
+      interruptibility: "available",
+      routines: {
+        weekday: [
+          { ...block("a", "Working", "17:00", "18:30"), note: "Door closed" },
+          { ...block("b", "Working", "18:30", "19:00"), note: "Door open" },
+        ],
+        weekend: [],
+      },
+      events: [{ ...oneOff("c", "Dinner", "19:00", "20:00"), note: "At Grandma's" }],
+    });
+    const shown = displayedStatus(plan, now);
+    assert.equal(shown.message, "Working");
+    assert.equal(shown.note, "Door closed");
+    const next = upcomingChange(plan, now);
+    assert.equal(next?.message, "Working");
+    assert.equal(next?.note, "Door open");
+    assert.deepEqual(next?.at, at(18, 30));
+    const { segments, current } = timeline(plan, now);
+    assert.deepEqual(segments.slice(current, current + 3).map((item) => item.note), ["Door closed", "Door open", "At Grandma's"]);
+  });
+
+  it("are empty for a status set by hand and for the default", () => {
+    const busy = person({ ...handSet("On a call", at(17, 45), at(18, 30)), routines: { weekday: [{ ...block("a", "Working", "17:00", "18:30"), note: "Door closed" }], weekend: [] } });
+    assert.equal(displayedStatus(busy, now).note, "");
+    assert.equal(displayedStatus(person(), now).note, "");
+  });
+});
+
 describe("bar ink", () => {
   it("keeps light text on deep colors and dark text on the brighter palette", () => {
     assert.equal(prefersDarkInk("#1a4a58"), false);

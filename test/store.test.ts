@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { backgroundField, createStore, routinesField, selectStoreKind } from "../src/store.ts";
+import { backgroundField, createStore, eventField, routinesField, selectStoreKind } from "../src/store.ts";
 
 const dirs: string[] = [];
 
@@ -100,6 +100,22 @@ describe("routines", () => {
     });
     assert.deepEqual(routines?.weekday.map((block) => block.text), ["Working", "Standup"]);
     assert.equal(routines?.weekend[0]?.endTime, "06:00");
+  });
+
+  it("keeps a block's note, tidied and capped, and drops a blank one", () => {
+    const routines = routinesField({
+      weekday: [{ ...working, note: "  Bring the\nlaptop  " }, { ...working, id: "s", startTime: "10:00", endTime: "10:30", note: "   " }],
+      weekend: [{ ...working, id: "z", note: "x".repeat(300) }],
+    });
+    assert.equal(routines?.weekday[0]?.note, "Bring the laptop");
+    assert.equal("note" in (routines?.weekday[1] ?? {}), false);
+    assert.equal(routines?.weekend[0]?.note?.length, 200);
+  });
+
+  it("keeps a note on a one-day block but not on a calendar event", () => {
+    const base = { id: "e1", title: "Dentist", allDay: false, interruptibility: "busy", date: "2026-12-08", endDate: null, startTime: "09:00", endTime: "10:00", start: null, end: null };
+    assert.equal(eventField({ ...base, source: "manual", note: "Bring the insurance card" }, false)?.note, "Bring the insurance card");
+    assert.equal(eventField({ ...base, source: "google", note: "Copied from somewhere" }, true)?.note, undefined);
   });
 
   it("rejects a block with no words, a bad time, no length, or a repeated id", () => {

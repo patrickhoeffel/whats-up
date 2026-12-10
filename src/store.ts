@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeOrder } from "./order.ts";
 import { applyDueNext, revertExpiredStatuses, stampMissingStatusTimes } from "./status.ts";
 import type { Background, Block, DayEvent, Household, Person, Routines, StoredHousehold, StoredPerson } from "./types.ts";
-import { MAX_PRESETS, PERSON_IDS } from "./types.ts";
+import { MAX_NOTE, MAX_PRESETS, PERSON_IDS } from "./types.ts";
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -626,7 +626,8 @@ export function blockField(value: unknown): Block | null {
   if (typeof block.startTime !== "string" || !TIME_RE.test(block.startTime)) return null;
   if (typeof block.endTime !== "string" || !TIME_RE.test(block.endTime)) return null;
   if (block.startTime === block.endTime) return null;
-  return { id: block.id, text, interruptibility, startTime: block.startTime, endTime: block.endTime };
+  const note = cleanText(block.note, MAX_NOTE);
+  return { id: block.id, text, interruptibility, startTime: block.startTime, endTime: block.endTime, ...(note ? { note } : {}) };
 }
 
 export function routinesField(value: unknown): Routines | null {
@@ -773,6 +774,7 @@ export function eventField(value: unknown, allowGoogle: boolean): DayEvent | nul
   }
   // An end before the start means the block ends the next day.
   if (startTime && endTime && endTime === startTime && !event.allDay) return null;
+  const note = event.source === "manual" ? cleanText(event.note, MAX_NOTE) : "";
   return {
     id: event.id,
     title,
@@ -785,6 +787,7 @@ export function eventField(value: unknown, allowGoogle: boolean): DayEvent | nul
     endTime,
     start,
     end,
+    ...(note ? { note } : {}),
   };
 }
 

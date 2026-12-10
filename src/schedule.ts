@@ -7,6 +7,8 @@ export type Span = {
   id: string;
   title: string;
   interruptibility: Interruptibility;
+  /** The block's note. Empty when it has none, and always for calendar events. */
+  note: string;
   /** A routine block, a one-off block for one date, or a calendar event. */
   kind: "routine" | "today" | "calendar";
   startMs: number;
@@ -38,6 +40,8 @@ export type DayRow =
 export type DisplayedStatus = {
   message: string;
   interruptibility: Interruptibility;
+  /** The note on the block showing. Empty for anything else. */
+  note: string;
   /** A status set by hand, one of the person's blocks, a calendar event, or their default. */
   source: "status" | "block" | "calendar" | "default";
   fromCalendar: boolean;
@@ -189,11 +193,11 @@ export function scheduledSpans(person: SchedulePerson, now: Date): Span[] {
     const day = localDay(now, offset);
     const ymd = localYmd(day);
     for (const block of person.routines[routineFor(day)]) {
-      pushTimed(spans, day, block.id, block.text, block.interruptibility, "routine", block.startTime, block.endTime);
+      pushTimed(spans, day, block.id, block.text, block.interruptibility, "routine", block.startTime, block.endTime, block.note);
     }
     for (const event of person.events) {
       if (event.source !== "manual" || event.date !== ymd || event.allDay || !event.startTime || !event.endTime) continue;
-      pushTimed(spans, day, event.id, event.title, event.interruptibility ?? "busy", "today", event.startTime, event.endTime);
+      pushTimed(spans, day, event.id, event.title, event.interruptibility ?? "busy", "today", event.startTime, event.endTime, event.note);
     }
   }
   for (const event of person.events) {
@@ -201,7 +205,7 @@ export function scheduledSpans(person: SchedulePerson, now: Date): Span[] {
     const startMs = Date.parse(event.start);
     const endMs = Date.parse(event.end);
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) continue;
-    spans.push({ id: event.id, title: event.title, interruptibility: event.interruptibility ?? "busy", kind: "calendar", startMs, endMs });
+    spans.push({ id: event.id, title: event.title, interruptibility: event.interruptibility ?? "busy", note: "", kind: "calendar", startMs, endMs });
   }
   return spans;
 }
@@ -215,6 +219,7 @@ function pushTimed(
   kind: Span["kind"],
   startTime: string,
   endTime: string,
+  note: string | undefined,
 ): void {
   const startMin = parseHm(startTime);
   const endMin = parseHm(endTime);
@@ -223,6 +228,7 @@ function pushTimed(
     id,
     title,
     interruptibility,
+    note: note?.trim() ?? "",
     kind,
     startMs: atMinutes(day, startMin),
     endMs: atMinutes(day, endMin > startMin ? endMin : endMin + 24 * 60),
@@ -292,6 +298,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
     return {
       message: hand.message,
       interruptibility: hand.interruptibility,
+      note: "",
       source: "status",
       fromCalendar: false,
       since: Number.isFinite(hand.setMs) ? new Date(hand.setMs) : null,
@@ -302,6 +309,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
     return {
       message: span.title,
       interruptibility: span.interruptibility,
+      note: span.note,
       source: span.kind === "calendar" ? "calendar" : "block",
       fromCalendar: span.kind === "calendar",
       since: new Date(span.startMs),
@@ -315,6 +323,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
   return {
     message: person.defaultMessage,
     interruptibility: person.defaultInterruptibility,
+    note: "",
     source: "default",
     fromCalendar: false,
     since: Number.isFinite(since) ? new Date(since) : null,
@@ -334,6 +343,7 @@ export function displayedStatus(person: StatusPerson, now: Date): DisplayedStatu
 export type UpcomingChange = {
   message: string;
   interruptibility: Interruptibility;
+  note: string;
   at: Date;
 };
 
@@ -361,8 +371,8 @@ export function upcomingChange(person: StatusPerson, now: Date): UpcomingChange 
     const then = statusFrom(person, spans, at);
     const message = then.message.trim();
     if (!message) continue;
-    if (message === current.message.trim() && then.interruptibility === current.interruptibility) continue;
-    return { message, interruptibility: then.interruptibility, at: new Date(at) };
+    if (message === current.message.trim() && then.interruptibility === current.interruptibility && then.note === current.note) continue;
+    return { message, interruptibility: then.interruptibility, note: then.note, at: new Date(at) };
   }
   return null;
 }
@@ -388,6 +398,7 @@ export function handSetTimes(person: SchedulePerson, now: Date, minutes: number 
 export type Segment = {
   message: string;
   interruptibility: Interruptibility;
+  note: string;
   start: Date;
   end: Date | null;
 };
@@ -419,11 +430,11 @@ export function timeline(person: StatusPerson, now: Date): { segments: Segment[]
     let next = upcomingChange(who, at)?.at.getTime() ?? null;
     if (before && (next === null || next > setMs)) next = setMs;
     const last = segments[segments.length - 1];
-    if (last && last.message === shown.message && last.interruptibility === shown.interruptibility) {
+    if (last && last.message === shown.message && last.interruptibility === shown.interruptibility && last.note === shown.note) {
       last.end = next === null ? null : new Date(next);
     } else {
       const start = segments.length === 0 && shown.since && shown.since.getTime() < t ? shown.since : at;
-      segments.push({ message: shown.message, interruptibility: shown.interruptibility, start, end: next === null ? null : new Date(next) });
+      segments.push({ message: shown.message, interruptibility: shown.interruptibility, note: shown.note, start, end: next === null ? null : new Date(next) });
     }
     if (next === null || next <= t) break;
     t = next;
@@ -532,6 +543,7 @@ export function routinePlan(blocks: Block[]): DayRow[] {
         id: block.id,
         title: block.text,
         interruptibility: block.interruptibility,
+        note: block.note ?? "",
         kind: "routine" as const,
         startMs: startMin * 60_000,
         endMs: (nextDay ? endMin + 24 * 60 : endMin) * 60_000,
