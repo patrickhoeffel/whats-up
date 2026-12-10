@@ -1,3 +1,4 @@
+import { handSetTimes } from "./schedule.ts";
 import type { StoredPerson } from "./types.ts";
 
 /** Returns true when at least one person's visible status was reverted. */
@@ -73,16 +74,16 @@ export function normalizeStatusText(value: string): string {
 }
 
 /**
- * Stamp when this hand-set status started, and when its timer runs out.
- * The default gets a timer too, so choosing it by hand can cover a block for that long.
+ * Stamp when this hand-set status started, and when its timer runs out, on round quarter hours.
+ * A start the person typed (`chosen`) is kept as typed. The default gets a timer too,
+ * so choosing it by hand can cover a block for that long.
  */
-export function noteStatusChange(person: StoredPerson, now: Date): void {
-  person.statusSetAt = now.toISOString();
-  person.statusEndChosen = false;
+export function noteStatusChange(person: StoredPerson, now: Date, chosen = false): void {
   const minutes = person.defaultDurationMinutes;
-  if (minutes == null || minutes <= 0) {
-    person.statusExpiresAt = null;
-    return;
-  }
-  person.statusExpiresAt = new Date(now.getTime() + minutes * 60_000).toISOString();
+  const times = chosen
+    ? { setAt: now, expiresAt: minutes && minutes > 0 ? new Date(now.getTime() + minutes * 60_000) : null }
+    : handSetTimes(person, now, minutes);
+  person.statusSetAt = times.setAt.toISOString();
+  person.statusEndChosen = false;
+  person.statusExpiresAt = times.expiresAt ? times.expiresAt.toISOString() : null;
 }

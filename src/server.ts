@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { onCloudRun } from "./accounts.ts";
 import { handleAuth, readSession } from "./auth.ts";
+import { householdFor } from "./sharing.ts";
 import {
   createPhotoPickerSession,
   deletePhotoPickerSession,
@@ -22,6 +23,7 @@ import {
   cleanText,
   createStore,
   eventField,
+  hiddenFromField,
   routinesField,
   jpegBytesFromDataUrl,
   openStore,
@@ -29,7 +31,7 @@ import {
   presetField,
   StoreError,
 } from "./store.ts";
-import type { DayEvent, StoredHousehold, StoredPerson } from "./types.ts";
+import type { DayEvent, Household, StoredHousehold, StoredPerson } from "./types.ts";
 import { MAX_PRESETS, PERSON_IDS } from "./types.ts";
 import type { Store } from "./store.ts";
 import { appVersion, loadAppVersion } from "./version.ts";
@@ -91,7 +93,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
       sendEmpty(res, 204);
       return;
     }
-    sendJson(res, 200, household);
+    sendJson(res, 200, viewerView(req, household));
     return;
   }
 
@@ -108,7 +110,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
       const person = mustPerson(data, personMatch[1] ?? "");
       applyPatch(person, body);
     });
-    sendJson(res, 200, household);
+    sendJson(res, 200, viewerView(req, household));
     return;
   }
 
@@ -125,7 +127,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
       person.calendarUrl = calendarUrl;
       person.calendarError = null;
     });
-    sendJson(res, 200, await refreshPerson(store, calendarMatch[1] ?? ""));
+    sendJson(res, 200, viewerView(req, await refreshPerson(store, calendarMatch[1] ?? "")));
     return;
   }
 
@@ -138,13 +140,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
       person.calendarLoadedAt = null;
       person.events = person.events.filter((event) => event.source !== "google");
     });
-    sendJson(res, 200, household);
+    sendJson(res, 200, viewerView(req, household));
     return;
   }
 
   if (refreshMatch && method === "POST") {
     assertEditor(req, refreshMatch[1] ?? "");
-    sendJson(res, 200, await refreshPerson(store, refreshMatch[1] ?? ""));
+    sendJson(res, 200, viewerView(req, await refreshPerson(store, refreshMatch[1] ?? "")));
     return;
   }
 
@@ -166,7 +168,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
   const photosMatch = /^\/api\/people\/([a-z0-9-]+)\/photos\/picker$/.exec(url.pathname);
   if (photosMatch && (method === "POST" || method === "GET" || method === "DELETE")) {
     assertEditor(req, photosMatch[1] ?? "");
-    sendJson(res, 200, await handlePhotoPicker(store, photosMatch[1] ?? "", method, url.searchParams.get("apply") === "return"));
+    sendJson(res, 200, viewerView(req, await handlePhotoPicker(store, photosMatch[1] ?? "", method, url.searchParams.get("apply") === "return")));
     return;
   }
 
@@ -178,7 +180,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse, store
       clearGoogle(person);
       person.events = person.events.filter((event) => event.source !== "google");
     });
-    sendJson(res, 200, household);
+    sendJson(res, 200, viewerView(req, household));
     return;
   }
 
@@ -239,10 +241,12 @@ function applyPatch(person: StoredPerson, body: unknown): void {
   }
   // Setting a status by hand restarts its timer, even when the words match what was stored.
   // The bar may have been showing a block, and this choice now covers it.
-  if ("message" in patch || "interruptibility" in patch || chosenStart) noteStatusChange(person, chosenStart ?? new Date());
+  if ("message" in patch || "interruptibility" in patch || chosenStart) noteStatusChange(person, chosenStart ?? new Date(), chosenStart !== null);
   // A typed end holds the status over blocks until then. Null goes back to the timer and the next block.
   if ("statusEndsAt" in patch) {
-    if (!("message" in patch || "interruptibility" in patch || chosenStart)) noteStatusChange(person, person.statusSetAt ? new Date(person.statusSetAt) : new Date());
+    if (!("message" in patch || "interruptibility" in patch || chosenStart)) {
+      noteStatusChange(person, person.statusSetAt ? new Date(person.statusSetAt) : new Date(), Boolean(person.statusSetAt));
+    }
     if (patch.statusEndsAt !== null) {
       const ends = typeof patch.statusEndsAt === "string" ? Date.parse(patch.statusEndsAt) : Number.NaN;
       const starts = person.statusSetAt ? Date.parse(person.statusSetAt) : Date.now();
@@ -261,6 +265,11 @@ function applyPatch(person: StoredPerson, body: unknown): void {
     const routines = routinesField(patch.routines);
     if (!routines) throw new HttpError(400, "A block needs words, a start, and an end that differs from the start.");
     person.routines = routines;
+  }
+  if ("hiddenFrom" in patch) {
+    const hiddenFrom = hiddenFromField(patch.hiddenFrom, person.id);
+    if (!hiddenFrom) throw new HttpError(400, "Sharing must list other people in the household.");
+    person.hiddenFrom = hiddenFrom;
   }
   if ("showNext" in patch) {
     if (typeof patch.showNext !== "boolean") throw new HttpError(400, "showNext is invalid");
@@ -337,6 +346,26 @@ function assertReader(req: http.IncomingMessage): void {
   if (!boardRequiresGoogle()) return;
   const session = readSession(req);
   if (!session || session.mode !== "google") throw new HttpError(401, "Sign in with Google.");
+}
+
+/** Who is reading, when the request says. A browser that has not chosen who it is sees everyone. */
+function viewerOf(req: http.IncomingMessage): string | null {
+  const session = readSession(req);
+  if (!session) return null;
+  if (oauthConfigured()) return session.mode === "google" ? session.personId : null;
+  return session.personId;
+}
+
+/** Every response that carries the household goes through here, so a hidden person stays hidden. */
+function viewerView<T>(req: http.IncomingMessage, body: T): T {
+  const viewer = viewerOf(req);
+  if (!viewer || !body || typeof body !== "object") return body;
+  if (Array.isArray((body as { people?: unknown }).people)) return householdFor(body as unknown as Household, viewer) as unknown as T;
+  const inner = (body as { household?: unknown }).household;
+  if (inner && typeof inner === "object" && Array.isArray((inner as { people?: unknown }).people)) {
+    return { ...body, household: householdFor(inner as Household, viewer) };
+  }
+  return body;
 }
 
 function assertEditor(req: http.IncomingMessage, personId: string): void {

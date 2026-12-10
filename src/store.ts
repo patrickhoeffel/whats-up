@@ -263,6 +263,7 @@ export function toPublic(data: StoredHousehold): Household {
       interruptibility: person.interruptibility,
       calendarPriority: person.calendarPriority,
       showNext: person.showNext,
+      hiddenFrom: [...person.hiddenFrom],
       background: {
         color: person.background.color,
         image: publicBackgroundImage(person, data.revision),
@@ -313,6 +314,7 @@ function patrick(): StoredPerson {
     interruptibility: "available",
     calendarPriority: "calendar",
     showNext: true,
+    hiddenFrom: [],
     ...statusDefaults(),
     ...nextDefaults(),
     background: { color: "#3ea2b1", image: null },
@@ -341,6 +343,7 @@ function sue(): StoredPerson {
     interruptibility: "busy",
     calendarPriority: "calendar",
     showNext: true,
+    hiddenFrom: [],
     ...statusDefaults(),
     ...nextDefaults(),
     background: { color: "#d17d83", image: null },
@@ -375,6 +378,7 @@ function placeholder(
     interruptibility,
     calendarPriority: "calendar",
     showNext: true,
+    hiddenFrom: [],
     ...statusDefaults(),
     ...nextDefaults(),
     background: { color, image: null },
@@ -568,6 +572,7 @@ function validatePerson(value: unknown): StoredPerson {
     interruptibility,
     calendarPriority,
     showNext,
+    hiddenFrom: hiddenFromField(person.hiddenFrom, id) ?? [],
     background,
     presets,
     events,
@@ -595,6 +600,18 @@ function validatePerson(value: unknown): StoredPerson {
 
 function notExample(event: unknown): boolean {
   return !event || typeof event !== "object" || (event as { source?: unknown }).source !== "example";
+}
+
+/** Other people in the household, each once. Null when the list is not one. */
+export function hiddenFromField(value: unknown, self: string): string[] | null {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) return null;
+  const ids: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || item === self || !PERSON_IDS.includes(item as (typeof PERSON_IDS)[number])) return null;
+    if (!ids.includes(item)) ids.push(item);
+  }
+  return ids;
 }
 
 export const MAX_ROUTINE_BLOCKS = 24;

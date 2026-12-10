@@ -72,6 +72,41 @@ describe("who may set a status", () => {
       const hidden = (await hideNext.json()) as { people: Array<{ id: string; showNext: boolean }> };
       assert.equal(hidden.people.find((person) => person.id === "sue")?.showNext, false);
       assert.equal(hidden.people.find((person) => person.id === "patrick")?.showNext, true);
+
+      type Shared = { people: Array<{ id: string; message: string; hidden?: boolean; hiddenFrom: string[]; presets: unknown[] }> };
+      const hide = await fetch(`${base}/api/people/sue`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: sue },
+        body: JSON.stringify({ hiddenFrom: ["patrick"] }),
+      });
+      assert.equal(hide.status, 200);
+      const sueOwn = ((await hide.json()) as Shared).people.find((person) => person.id === "sue");
+      assert.deepEqual(sueOwn?.hiddenFrom, ["patrick"]);
+      assert.equal(sueOwn?.message, "Deep work — door closed");
+      const patView = (await (await fetch(`${base}/api/household`, { headers: { cookie: patrick } })).json()) as Shared;
+      const sueForPat = patView.people.find((person) => person.id === "sue");
+      assert.equal(sueForPat?.hidden, true);
+      assert.equal(sueForPat?.message, "");
+      assert.deepEqual(sueForPat?.presets, []);
+      assert.deepEqual(sueForPat?.hiddenFrom, []);
+      const jon = await cookieFor("person-3");
+      const jonView = (await (await fetch(`${base}/api/household`, { headers: { cookie: jon } })).json()) as Shared;
+      assert.equal(jonView.people.find((person) => person.id === "sue")?.message, "Deep work — door closed");
+      assert.deepEqual(jonView.people.find((person) => person.id === "sue")?.hiddenFrom, []);
+      const notTheirs = await fetch(`${base}/api/people/sue`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: patrick },
+        body: JSON.stringify({ hiddenFrom: [] }),
+      });
+      assert.equal(notTheirs.status, 403);
+      for (const bad of [["sue"], ["nobody"], "patrick"]) {
+        const refused = await fetch(`${base}/api/people/sue`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", cookie: sue },
+          body: JSON.stringify({ hiddenFrom: bad }),
+        });
+        assert.equal(refused.status, 400, JSON.stringify(bad));
+      }
     } finally {
       await new Promise<void>((resolve, reject) => app.server.close((error) => (error ? reject(error) : resolve())));
     }

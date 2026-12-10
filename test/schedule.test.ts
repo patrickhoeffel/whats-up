@@ -4,7 +4,9 @@ import {
   blocksOverlap,
   dayPlan,
   displayedStatus,
+  handSetTimes,
   routinePlan,
+  timeline,
   prefersDarkInk,
   upcomingChange,
   isAllowedCalendarRedirect,
@@ -319,6 +321,35 @@ describe("a status set by hand", () => {
     assert.equal(displayedStatus(planned, at(17, 20)).message, "Delectable");
     assert.equal(displayedStatus(planned, at(17, 35)).message, "Dinner");
     assert.equal(upcomingChange(planned, at(17, 10))?.at.getTime(), at(17, 30).getTime());
+  });
+
+  it("lays the day out in order for swiping, with the planned day before a status set by hand", () => {
+    const day = person({
+      ...handSet("On a call", at(17, 50), at(18, 20)),
+      routines: { weekday: [block("w", "Working", "09:00", "17:00"), block("d", "Dinner", "18:30", "19:30", "available")], weekend: [] },
+    });
+    const { segments, current } = timeline(day, now);
+    const today = segments.filter((segment) => segment.start.getTime() < at(0, 0, 9).getTime());
+    assert.deepEqual(
+      today.map((segment) => segment.message),
+      ["Open", "Working", "Open", "On a call", "Open", "Dinner", "Open"],
+    );
+    assert.equal(segments[current]?.message, "On a call");
+    assert.equal(segments[current]?.start.getTime(), at(17, 50).getTime());
+    assert.equal(segments[current]?.end?.getTime(), at(18, 20).getTime());
+    assert.equal(segments[current + 1]?.message, "Open");
+    assert.equal(segments[current + 2]?.message, "Dinner");
+    assert.equal(segments[current - 1]?.end?.getTime(), at(17, 50).getTime());
+  });
+
+  it("rounds a status set by hand to quarter hours, without starting before something it covers", () => {
+    const plain = handSetTimes(person(), at(22, 26), 60);
+    assert.equal(plain.setAt.getTime(), at(22, 15).getTime());
+    assert.equal(plain.expiresAt?.getTime(), at(23, 30).getTime());
+    assert.equal(handSetTimes(person(), at(22, 30), 60).expiresAt?.getTime(), at(23, 30).getTime());
+    assert.equal(handSetTimes(person(), at(22, 26), null).expiresAt, null);
+    const meeting = person({ events: [calendar("g", "Call", at(22, 20), at(23, 0))] });
+    assert.equal(handSetTimes(meeting, at(22, 26), 60).setAt.getTime(), at(22, 20).getTime());
   });
 
   it("has nothing next on an empty day", () => {

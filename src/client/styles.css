@@ -1046,6 +1046,8 @@ select:focus-visible {
 
 .times { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
+.times .next-when { grid-column: 1 / -1; margin: 0; }
+
 .btn {
   border: 0;
   background: #1c1917;
@@ -1191,3 +1193,37 @@ input[type="time"] { cursor: pointer; }
     color: #1a1714;
   }
 }
+
+/* Swiping a bar: it scrolls vertically as usual, and sideways moves through the day. */
+.board .bar { touch-action: pan-y; }
+
+.bar.peeking { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.55); }
+
+@keyframes slide-from-right {
+  from { transform: translateX(28px); opacity: 0.35; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes slide-from-left {
+  from { transform: translateX(-28px); opacity: 0.35; }
+  to { transform: none; opacity: 1; }
+}
+
+.bar.slide-next .now,
+.bar.slide-next .next,
+.bar.slide-next .status-rail { animation: slide-from-right 0.22s ease-out; }
+
+.bar.slide-prev .now,
+.bar.slide-prev .next,
+.bar.slide-prev .status-rail { animation: slide-from-left 0.22s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .bar.slide-next .now, .bar.slide-next .next, .bar.slide-next .status-rail,
+  .bar.slide-prev .now, .bar.slide-prev .next, .bar.slide-prev .status-rail { animation: none; }
+}
+
+/* Someone who has not shared with you: their name and color, nothing else. */
+.board .bar.hidden-bar { grid-template-columns: 58px minmax(0, 1fr); }
+.board.editing .bar.hidden-bar { grid-template-columns: 36px 58px minmax(0, 1fr); }
+.bar.hidden-bar .now { cursor: default; background: transparent; }
+

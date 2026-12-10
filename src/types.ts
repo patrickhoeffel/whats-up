@@ -68,6 +68,10 @@ export type Person = {
   calendarPriority: CalendarPriority;
   /** When false, this person's bar shows only the current status. Everyone sees this choice. */
   showNext: boolean;
+  /** People who may not see this person's status or day. Only sent to the person themselves. */
+  hiddenFrom: string[];
+  /** Set on a bar the viewer may not see: the person hid from them. */
+  hidden?: boolean;
   background: Background;
   presets: Preset[];
   events: DayEvent[];
