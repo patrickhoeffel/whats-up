@@ -586,12 +586,23 @@ select:focus-visible {
   column-gap: 10px;
   row-gap: 8px;
 }
+/* Now and Next are separate cards, so they never run together when stacked. */
 .status-col {
   display: grid;
   grid-template-rows: subgrid;
   grid-row: span 6;
   min-width: 0;
   align-items: start;
+  padding: 10px 12px 12px;
+  border: 1px solid #d6d3d1;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.status-col > .section-label {
+  color: #1c1917;
+  font-size: 13px;
 }
 .status-col .chips { gap: 4px; margin-top: 0; }
 .status-col .chip { padding: 6px 8px; font-size: 13px; }
@@ -705,6 +716,28 @@ select:focus-visible {
 
 .mini-picks.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
+/* ‹ Today ›: one tab with arrows to flip to other days. */
+.day-flip {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) 2rem;
+  border: 1px solid #e7e5e4;
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.day-flip.on {
+  background: var(--accent, #3ea2b1);
+  border-color: var(--accent, #3ea2b1);
+  color: var(--accent-ink, #1a1714);
+}
+
+.mini-picks .day-flip button { border: 0; border-radius: 0; background: transparent; color: inherit; min-width: 0; }
+
+.mini-picks .day-flip .day-step { font-size: 22px; font-weight: 500; line-height: 1; }
+
+.mini-picks .day-flip .day-step:disabled { opacity: 0.3; }
+
 .pick svg { width: 18px; height: 18px; }
 
 .pick[aria-checked="true"],
@@ -806,7 +839,7 @@ select:focus-visible {
   border-bottom: 1px solid var(--line);
 }
 
-.agenda.editable .agenda-row { grid-template-columns: 4.5rem minmax(0, 1fr) 4.5rem 3.5rem; }
+.agenda.editable .agenda-row { grid-template-columns: 4.5rem minmax(0, 1fr) 4.5rem 4rem; }
 
 .agenda-head {
   padding-block: 4px;
@@ -862,7 +895,11 @@ select:focus-visible {
   border-radius: 8px;
 }
 
-.act { justify-self: end; }
+.act { justify-self: end; display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+
+.agenda-row.copy-menu { display: block; padding-block: 6px 10px; background: #fafaf9; }
+
+.agenda-row.copy-menu .hint { margin: 0; }
 
 .agenda .act .btn { min-height: 32px; padding: 4px 10px; font-size: 13px; }
 
@@ -871,7 +908,7 @@ select:focus-visible {
 /* On a phone the availability moves under the block's name, so the name keeps its room. */
 @media (max-width: 600px) {
   .agenda-row { grid-template-columns: 3.75rem minmax(0, 1fr); column-gap: 8px; }
-  .agenda.editable .agenda-row { grid-template-columns: 3.75rem minmax(0, 1fr) 3rem; }
+  .agenda.editable .agenda-row { grid-template-columns: 3.75rem minmax(0, 1fr) 3.75rem; }
   .agenda-row .when { grid-row: 1 / span 2; align-self: start; }
   .agenda-row .what-cell { grid-column: 2; grid-row: 1; }
   .agenda-row .avail { grid-column: 2; grid-row: 2; flex-direction: row; justify-self: start; gap: 4px; margin-top: 3px; }
@@ -907,6 +944,18 @@ select:focus-visible {
 .add-form .btn { margin-top: 8px; }
 
 .add-form, .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+
+/* Adding a block is its own card under the day's list. */
+.add-form {
+  margin-top: 16px;
+  padding: 10px 12px 12px;
+  border: 1px solid #d6d3d1;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.add-form > .section-label { color: #1c1917; font-size: 13px; }
 
 .times { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
