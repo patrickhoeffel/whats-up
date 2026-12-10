@@ -1,7 +1,19 @@
 import { overrideShowsDot, viewerBackgroundScope } from "../background.ts";
 import { applyPersonOrder, normalizeOrder } from "../order.ts";
-import { dayPlan, displayedStatus, formatMinutes, localYmd, parseHm, prefersDarkInk, routineFor, routinePlan, upcomingChange } from "../schedule.ts";
-import type { DayRow, DisplayedStatus } from "../schedule.ts";
+import {
+  dayPlan,
+  displayedStatus,
+  formatMinutes,
+  handSetTimes,
+  localYmd,
+  parseHm,
+  prefersDarkInk,
+  routineFor,
+  routinePlan,
+  timeline,
+  upcomingChange,
+} from "../schedule.ts";
+import type { DayRow, DisplayedStatus, Segment } from "../schedule.ts";
 import { normalizeStatusText } from "../status.ts";
 import { INTERRUPT_ORDER, MAX_PRESETS } from "../types.ts";
 import type { Background, DayEvent, Household, Interruptibility, Person } from "../types.ts";
@@ -104,6 +116,13 @@ let holdPointer: number | null = null;
 let holdStartX = 0;
 let holdStartY = 0;
 let suppressClick = false;
+/** How far each bar has been swiped from now: 1 is the next item, -1 the one before. */
+const peek = new Map<string, number>();
+/** The bar that just moved, so it slides in from the side it came from. */
+let slideFrom: { id: string; dir: 1 | -1 } | null = null;
+let peekTimer = 0;
+/** A sideways swipe in progress on a bar. */
+let swipe: { id: string; pointer: number; x: number; y: number } | null = null;
 let pullPointer: number | null = null;
 let pullStartX = 0;
 let pullStartY = 0;
@@ -246,6 +265,10 @@ function onPointerDown(event: PointerEvent): void {
   }
   armPull(event);
   if (!(event.target instanceof Element)) return;
+  const swipeBar = event.target.closest<HTMLElement>(".bar");
+  if (swipeBar?.dataset.person && !swipeBar.classList.contains("open") && !swipeBar.classList.contains("hidden-bar") && !event.target.closest(".panel, .status-edit")) {
+    swipe = { id: swipeBar.dataset.person, pointer: event.pointerId, x: event.clientX, y: event.clientY };
+  }
   if (event.target.closest(".status-rail, .panel, .status-edit, .who, [data-drag-handle]")) return;
   const bar = event.target.closest<HTMLElement>(".bar");
   if (!bar?.dataset.person || bar.dataset.person !== session.personId) return;
@@ -277,6 +300,26 @@ function openQuickSet(personId: string, side: "now" | "next"): void {
   editingPresets = false;
   editingEventId = null;
   render();
+}
+
+/** Moves one bar a step through its day. It returns to now on a tap, or by itself after 20 seconds. */
+function shiftPeek(personId: string, dir: 1 | -1): void {
+  const person = state?.people.find((item) => item.id === personId);
+  if (!person || person.hidden || editingOrder) return;
+  const { segments, current } = timeline(person, new Date());
+  const offset = (peek.get(personId) ?? 0) + dir;
+  if (!segments[current + offset]) return;
+  if (offset === 0) peek.delete(personId);
+  else peek.set(personId, offset);
+  slideFrom = { id: personId, dir };
+  window.clearTimeout(peekTimer);
+  peekTimer = window.setTimeout(() => {
+    if (peek.size === 0) return;
+    peek.clear();
+    if (!shouldDeferRender() && !expandedId && !statusEditId && !availabilityId) render();
+  }, 20_000);
+  render();
+  slideFrom = null;
 }
 
 function armPull(event: PointerEvent): void {
@@ -373,6 +416,23 @@ function onPointerUp(event: PointerEvent): void {
     }
   }
   if (holdPointer === event.pointerId) cancelHold();
+  if (swipe && swipe.pointer === event.pointerId) {
+    const dx = event.clientX - swipe.x;
+    const dy = event.clientY - swipe.y;
+    const id = swipe.id;
+    swipe = null;
+    // A clear sideways move: left shows what comes next, right what came before.
+    if (event.type === "pointerup" && Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      // Skip the click this swipe may produce, but only that one: a swipe that ends elsewhere makes none.
+      suppressClick = true;
+      window.setTimeout(() => {
+        suppressClick = false;
+      }, 50);
+      cancelHold();
+      shiftPeek(id, dx < 0 ? 1 : -1);
+      return;
+    }
+  }
   if (dragPointer === null || event.pointerId !== dragPointer) return;
   const ids = Array.from(document.querySelectorAll<HTMLElement>(".board .bar"))
     .map((bar) => bar.dataset.person ?? "")
@@ -562,6 +622,11 @@ function playDay(): void {
 
 function render(): void {
   if (!app) return;
+  // Nothing stays open on a bar the viewer can no longer see.
+  const hiddenIds = new Set((state?.people ?? []).filter((person) => person.hidden).map((person) => person.id));
+  if (expandedId && hiddenIds.has(expandedId)) expandedId = null;
+  if (statusEditId && hiddenIds.has(statusEditId)) statusEditId = null;
+  if (availabilityId && hiddenIds.has(availabilityId)) availabilityId = null;
   rendering = true;
   try {
     if (pending && state && !shouldDeferRender()) {
@@ -603,7 +668,7 @@ function view(): string {
     ${refreshing ? `<p class="who-note" role="status">Refreshing…</p>` : ""}
     ${offline ? `<p class="offline" role="status">Can't reach the household server.</p>` : ""}
     ${editingOrder ? `<p class="who-note">Drag a handle to reorder. Only you see this order.</p>` : ""}
-    ${session.personId && !editingOrder ? `<p class="who-note">Tap Now or Next to set it, the icon for availability, or your name for everything else.</p>` : ""}
+    ${session.personId && !editingOrder ? `<p class="who-note">Tap Now or Next to set it, the icon for availability, or your name for everything else. Swipe any bar to see earlier and later.</p>` : ""}
     <div class="board${open}${editingOrder ? " editing" : ""}">
       ${applyPersonOrder(state.people, viewerOrder).map((person) => personBar(person)).join("")}
     </div>
@@ -729,6 +794,20 @@ function personBar(person: Person): string {
   const nextInk = nextInkOf(painted);
   const showNext = person.showNext !== false;
   const showingSplit = showNext && !open;
+  const nameRail = `<button class="name-rail" type="button" data-action="toggle" aria-expanded="${sheetOpen ? "true" : "false"}" aria-label="${esc(person.name)}. ${sheetOpen ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>`;
+  if (person.hidden) {
+    return `<article class="bar hidden-bar" data-person="${esc(person.id)}" data-ink="${ink}" style="${barStyle(painted)}">
+    ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
+    <div class="name-rail"><span class="name-line"><span class="name-text">${esc(person.name)}</span></span></div>
+    <div class="now"><p class="message empty">Not shared with you</p></div>
+  </article>`;
+  }
+  const offset = open || editingOrder ? 0 : (peek.get(person.id) ?? 0);
+  if (offset !== 0) {
+    const { segments, current } = timeline(person, now);
+    const primary = segments[current + offset];
+    if (primary) return peekBar(person, painted, ink, nameRail, showNext, primary, segments[current + offset + 1] ?? null, now, hour12);
+  }
   const nowFace = `<button class="now" type="button" data-action="${quick ? "quick-now" : "toggle"}" aria-label="${esc(person.name)} now: ${esc(message || "No status")}, ${esc(INTERRUPT[display.interruptibility].label)}${since ? `, ${since}` : ""}. ${quick ? "Set Now" : "Show the day"}">
             ${showNext ? `<span class="kicker">Now</span>` : ""}
             ${display.fromCalendar ? `<p class="from-cal">From calendar</p>` : ""}
@@ -770,10 +849,58 @@ function personBar(person: Person): string {
         : showingSplit
           ? `<div class="now-side">${nowFace}${availability}</div>${nextFace}`
           : `${nowFace}${availability}`;
-  return `<article class="bar${open ? " open" : ""}${showingSplit ? " split" : ""}" data-person="${esc(person.id)}" data-show-next="${showNext ? "true" : "false"}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
+  const slideBack = slideFrom?.id === person.id ? (slideFrom.dir === 1 ? " slide-next" : " slide-prev") : "";
+  return `<article class="bar${open ? " open" : ""}${showingSplit ? " split" : ""}${slideBack}" data-person="${esc(person.id)}" data-show-next="${showNext ? "true" : "false"}" data-state="${display.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
     ${editingOrder ? `<button type="button" class="drag-handle" data-drag-handle aria-label="Drag ${esc(person.name)}"><i></i><i></i><i></i></button>` : ""}
-    <button class="name-rail" type="button" data-action="toggle" aria-expanded="${sheetOpen ? "true" : "false"}" aria-label="${esc(person.name)}. ${sheetOpen ? "Close the day" : "Show the day"}"><span class="name-line"><span class="name-text">${esc(person.name)}</span>${dot ? `<span class="override-dot" aria-hidden="true"></span>` : ""}</span></button>
+    ${nameRail}
     ${middle}
+  </article>`;
+}
+
+/**
+ * A bar swiped away from now: the item it landed on, and the one after it on the Next side.
+ * Tapping either side returns to now.
+ */
+function peekBar(
+  person: Person,
+  painted: Person,
+  ink: "light" | "dark",
+  nameRail: string,
+  showNext: boolean,
+  primary: Segment,
+  secondary: Segment | null,
+  now: Date,
+  hour12: boolean,
+): string {
+  const label = (segment: Segment) =>
+    segment.end && segment.end.getTime() <= now.getTime() ? "Earlier" : segment.start.getTime() <= now.getTime() ? "Now" : "Later";
+  const when = (segment: Segment) =>
+    segment.end ? timeRange(segment.start, segment.end, hour12) : label(segment) === "Later" ? formatAt(segment.start, hour12) : formatSince(segment.start.toISOString(), hour12);
+  const describe = (segment: Segment) =>
+    `${label(segment)}: ${segment.message || "No status"}, ${INTERRUPT[segment.interruptibility].label}, ${when(segment)}`;
+  const face = `<button class="now" type="button" data-action="peek-reset" aria-label="${esc(person.name)} ${esc(describe(primary))}. Back to now">
+            <span class="kicker">${label(primary)}</span>
+            <p class="message${primary.message ? "" : " empty"}">${esc(primary.message || "No status")}</p>
+            <p class="when">${esc(when(primary))}</p>
+          </button>`;
+  const rail = `<div class="status-rail" role="img" aria-label="${esc(INTERRUPT[primary.interruptibility].label)}">
+      <span class="glyph">${icon(primary.interruptibility)}</span>
+      <span class="word">${esc(INTERRUPT[primary.interruptibility].short)}</span>
+    </div>`;
+  const nextFace = showNext
+    ? `<button class="next" type="button" data-action="peek-reset" data-next-ink="${nextInkOf(painted)}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} ${esc(secondary ? describe(secondary) : "Nothing after this")}. Back to now">
+            <span class="next-copy">
+              <span class="kicker">${secondary ? label(secondary) : "Later"}</span>
+              <p class="message${secondary ? "" : " empty"}">${esc(secondary ? secondary.message || "No status" : "Nothing after this")}</p>
+              ${secondary ? `<p class="when">${esc(when(secondary))}</p>` : ""}
+            </span>
+            ${secondary ? `<span class="next-mark" data-state="${secondary.interruptibility}" aria-hidden="true"><span class="glyph quiet">${icon(secondary.interruptibility)}</span></span>` : ""}
+          </button>`
+    : "";
+  const slide = slideFrom?.id === person.id ? (slideFrom.dir === 1 ? " slide-next" : " slide-prev") : "";
+  return `<article class="bar peeking${showNext ? " split" : ""}${slide}" data-person="${esc(person.id)}" data-show-next="${showNext ? "true" : "false"}" data-state="${primary.interruptibility}" data-ink="${ink}" style="${barStyle(painted)}">
+    ${nameRail}
+    ${showNext ? `<div class="now-side">${face}${rail}</div>${nextFace}` : `${face}${rail}`}
   </article>`;
 }
 
@@ -812,6 +939,17 @@ function panelHtml(person: Person, now: Date): string {
     <h3 class="section-label">Color</h3>
     ${backgroundControls(person.background, "shared", { google: person.hasPhotos, picking: pickerPersonId === person.id && !pickerOverrideFor })}
     ${person.googleEmail ? `<p class="hint">Google account ${esc(person.googleEmail)}.</p><div class="actions"><button class="btn ghost" type="button" data-action="disconnect-google">Disconnect</button></div>` : ""}
+    <details class="fold" ${foldOpen("sharing")}>
+      <summary>Sharing</summary>
+      <p class="hint">Who can see my status and my day. Anyone you uncheck still sees your name and color, but not what you are doing.</p>
+      ${(state?.people ?? [])
+        .filter((other) => other.id !== person.id)
+        .map(
+          (other) =>
+            `<label class="check"><input data-field="share" data-share="${esc(other.id)}" type="checkbox" ${person.hiddenFrom.includes(other.id) ? "" : "checked"}> <span>${esc(other.name)}</span></label>`,
+        )
+        .join("")}
+    </details>
     <details class="fold" ${foldOpen("day")}>
       <summary>My day</summary>
       ${dayHtml(person, now, hour12)}
@@ -868,7 +1006,7 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
       ${own ? presetAdder() : ""}
     </div>
     <label class="field">Status
-      <input data-field="${next ? "next-message" : "message"}" type="text" maxlength="140" ${next ? "" : `data-saved="${esc(message)}" data-saved-interrupt="${interrupt}"`} value="${esc(message)}" placeholder="${next ? "What comes next?" : "What are you doing?"}">
+      <input data-field="${next ? "next-message" : "message"}" type="text" maxlength="140" data-saved="${esc(message)}" data-saved-interrupt="${interrupt}" value="${esc(message)}" placeholder="${next ? "What comes next?" : "What are you doing?"}">
     </label>
     <div class="picks">
       ${interruptPicksInner(next ? "choose-next-interrupt" : "choose-now-interrupt", interrupt)}
@@ -877,11 +1015,12 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
       own
         ? `<div class="times">
       <label class="field">Starts at
-        <input data-field="${next ? "next-time" : "now-time"}" type="time" step="900" ${next ? "" : `data-saved="${esc(timeValue)}"`} value="${esc(timeValue)}">
+        <input data-field="${next ? "next-time" : "now-time"}" type="time" step="900" data-saved="${esc(timeValue)}" value="${esc(timeValue)}">
       </label>
       <label class="field">Ends at
         <input data-field="${next ? "next-end" : "now-end"}" type="time" step="900" data-saved="${esc(endValue)}" value="${esc(endValue)}">
       </label>
+      ${next ? nextWhenHint(person) : ""}
     </div>`
         : ""
     }
@@ -977,6 +1116,23 @@ function nextTimeValue(iso: string | null): string {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
 }
 
+/** Says which day a planned Next is on, and what the board shows before it. */
+function nextWhenHint(person: Person): string {
+  if (!person.nextMessage || !person.nextAt) return "";
+  const at = new Date(person.nextAt);
+  const now = new Date();
+  const notes: string[] = [];
+  if (localYmd(at) !== localYmd(now)) {
+    const tomorrow = localYmd(at) === localYmd(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+    notes.push(`Starts ${tomorrow ? "tomorrow" : at.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}.`);
+  }
+  const first = upcomingChange(person, now);
+  if (first && first.at.getTime() < at.getTime()) {
+    notes.push(`Before then, the board shows “${first.message}” ${formatAt(first.at, effectiveHour12())}.`);
+  }
+  return notes.length ? `<p class="hint next-when">${esc(notes.join(" "))}</p>` : "";
+}
+
 /** Now ends at its typed end, or when the bar will next change. Blank when nothing changes. */
 function nowEndValue(person: Person, shown: DisplayedStatus): string {
   if (shown.source === "status" && person.statusEndChosen && person.statusExpiresAt) return quarterClock(nextTimeValue(person.statusExpiresAt)) ?? "";
@@ -1064,13 +1220,17 @@ function latestPerson(person: Person): Person {
  * A status set by hand, with the stamps the server will give it, so the bar shows it before the save returns.
  */
 function handSet(person: Person, message: string, interruptibility: Interruptibility, startIso: string | null = null): Partial<Person> {
-  const at = startIso ? Date.parse(startIso) : Date.now();
   const minutes = person.defaultDurationMinutes;
+  const at = startIso ? new Date(startIso) : null;
+  // The same round times the server stamps, so the bar does not jump when the save returns.
+  const times = at
+    ? { setAt: at, expiresAt: minutes ? new Date(at.getTime() + minutes * 60_000) : null }
+    : handSetTimes(person, new Date(), minutes);
   return {
     message,
     interruptibility,
-    statusSetAt: new Date(at).toISOString(),
-    statusExpiresAt: minutes ? new Date(at + minutes * 60_000).toISOString() : null,
+    statusSetAt: times.setAt.toISOString(),
+    statusExpiresAt: times.expiresAt ? times.expiresAt.toISOString() : null,
     statusEndChosen: false,
   };
 }
@@ -1174,7 +1334,18 @@ function persistStatusSides(person: Person, root: HTMLElement, closing: boolean)
     if (nextTime) snapTimeField(nextTime);
     const interrupt = selectedInterrupt(nextRoot, "choose-next-interrupt") ?? latestPerson(person).nextInterruptibility ?? person.interruptibility;
     const nextEnd = nextRoot.querySelector<HTMLInputElement>('[data-field="next-end"]');
+    if (nextEnd) snapTimeField(nextEnd);
+    // An untouched Next is left alone. Re-saving one that has already started would move it to tomorrow.
+    const touched =
+      nextMessage.value.replace(/\s+/g, " ").trim() !== (nextMessage.dataset.saved ?? "") ||
+      interrupt !== nextMessage.dataset.savedInterrupt ||
+      (nextTime ? (quarterClock(nextTime.value) ?? "") !== (nextTime.dataset.saved ?? "") : false) ||
+      (nextEnd ? (quarterClock(nextEnd.value) ?? "") !== (nextEnd.dataset.saved ?? "") : false);
+    if (!touched) return;
     writeNext(person, nextMessage.value, nextTime?.value ?? "", interrupt, closing, nextEnd);
+    nextMessage.dataset.saved = nextMessage.value.replace(/\s+/g, " ").trim();
+    nextMessage.dataset.savedInterrupt = interrupt;
+    if (nextTime) nextTime.dataset.saved = quarterClock(nextTime.value) ?? "";
   }
 }
 
@@ -1970,6 +2141,14 @@ function onClick(event: MouseEvent): void {
     showBanner("Saved");
     return;
   }
+  if (action === "peek-reset") {
+    const offset = peek.get(person.id) ?? 0;
+    peek.delete(person.id);
+    slideFrom = offset !== 0 ? { id: person.id, dir: offset > 0 ? -1 : 1 } : null;
+    render();
+    slideFrom = null;
+    return;
+  }
   if (action === "quick-now" || action === "quick-next") {
     if (!canSetStatus(person)) return;
     openQuickSet(person.id, action === "quick-next" ? "next" : "now");
@@ -2244,6 +2423,12 @@ function onInput(event: Event): void {
 function onChange(event: Event): void {
   const target = event.target;
   if (target instanceof HTMLSelectElement && target.dataset.field === "dev-person") {
+    persistDialogEdits(true);
+    flushDebounce();
+    expandedId = null;
+    statusEditId = null;
+    availabilityId = null;
+    peek.clear();
     void api("/api/auth/dev", { method: "POST", body: JSON.stringify({ personId: target.value }) }).then(() => boot());
     return;
   }
@@ -2293,6 +2478,14 @@ function onChange(event: Event): void {
       return;
     }
     savePatch(personId, { defaultDurationMinutes }, { defaultDurationMinutes });
+    return;
+  }
+  if (target.dataset.field === "share") {
+    const person = state.people.find((item) => item.id === personId);
+    const other = target.dataset.share;
+    if (!person || !other) return;
+    const hiddenFrom = target.checked ? person.hiddenFrom.filter((id) => id !== other) : [...person.hiddenFrom.filter((id) => id !== other), other];
+    savePatch(person.id, { hiddenFrom }, { hiddenFrom });
     return;
   }
   if (target.dataset.field === "show-next") {

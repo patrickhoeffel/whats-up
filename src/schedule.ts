@@ -367,6 +367,75 @@ export function upcomingChange(person: StatusPerson, now: Date): UpcomingChange 
   return null;
 }
 
+const QUARTER_MS = 15 * 60_000;
+
+/**
+ * Round times for a status set by hand at `now`.
+ * It starts on the quarter hour at or before now, or when a block or calendar event started since then,
+ * so it never starts before something it is meant to cover. Its timer ends on the quarter hour at or after
+ * now plus the timer, so it is never shorter than asked.
+ */
+export function handSetTimes(person: SchedulePerson, now: Date, minutes: number | null): { setAt: Date; expiresAt: Date | null } {
+  const nowMs = now.getTime();
+  let start = Math.floor(nowMs / QUARTER_MS) * QUARTER_MS;
+  for (const span of scheduledSpans(person, now)) {
+    if (span.startMs > start && span.startMs <= nowMs) start = span.startMs;
+  }
+  const expiresAt = minutes && minutes > 0 ? new Date(Math.ceil((nowMs + minutes * 60_000) / QUARTER_MS) * QUARTER_MS) : null;
+  return { setAt: new Date(start), expiresAt };
+}
+
+export type Segment = {
+  message: string;
+  interruptibility: Interruptibility;
+  start: Date;
+  end: Date | null;
+};
+
+/**
+ * The bar's statuses in order, from the start of today to the end of tomorrow, for swiping through.
+ * Before the hand-set status was set, the day is shown as planned, without it.
+ * `current` is the segment showing at `now`.
+ */
+export function timeline(person: StatusPerson, now: Date): { segments: Segment[]; current: number } {
+  const dayStart = localDay(now, 0).getTime();
+  const horizon = localDay(now, 2).getTime();
+  const setMs = person.statusSetAt ? Date.parse(person.statusSetAt) : Number.NaN;
+  const planned: StatusPerson = {
+    ...person,
+    message: person.defaultMessage,
+    interruptibility: person.defaultInterruptibility,
+    statusSetAt: null,
+    statusExpiresAt: null,
+    statusEndChosen: false,
+  };
+  const segments: Segment[] = [];
+  let t = dayStart;
+  for (let step = 0; step < 80 && t < horizon; step += 1) {
+    const before = Number.isFinite(setMs) && t < setMs;
+    const who = before ? planned : person;
+    const at = new Date(t);
+    const shown = displayedStatus(who, at);
+    let next = upcomingChange(who, at)?.at.getTime() ?? null;
+    if (before && (next === null || next > setMs)) next = setMs;
+    const last = segments[segments.length - 1];
+    if (last && last.message === shown.message && last.interruptibility === shown.interruptibility) {
+      last.end = next === null ? null : new Date(next);
+    } else {
+      const start = segments.length === 0 && shown.since && shown.since.getTime() < t ? shown.since : at;
+      segments.push({ message: shown.message, interruptibility: shown.interruptibility, start, end: next === null ? null : new Date(next) });
+    }
+    if (next === null || next <= t) break;
+    t = next;
+  }
+  const nowMs = now.getTime();
+  const current = Math.max(
+    0,
+    segments.findIndex((segment) => segment.start.getTime() <= nowMs && (segment.end === null || nowMs < segment.end.getTime())),
+  );
+  return { segments, current };
+}
+
 /** Blocks from one routine overlap when their times cross, including a block that runs past midnight. */
 export function blocksOverlap(a: Block, b: Block): boolean {
   const range = (block: Block): [number, number] | null => {
