@@ -132,3 +132,18 @@ describe("routines", () => {
     assert.deepEqual(person?.events.map((event) => event.title), ["Dentist"]);
   });
 });
+
+describe("presets", () => {
+  it("keeps up to twelve presets and refuses a thirteenth", async () => {
+    const file = tempFile();
+    await createStore(file).getPublic();
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as { people: Array<{ presets: unknown[] }> };
+    const preset = (n: number) => ({ id: `p${n}`, text: `Preset ${n}`, interruptibility: "busy" });
+    raw.people[0].presets = Array.from({ length: 12 }, (_, n) => preset(n));
+    fs.writeFileSync(file, JSON.stringify(raw));
+    assert.equal((await createStore(file).getPublic()).people[0]?.presets.length, 12);
+    raw.people[0].presets = Array.from({ length: 13 }, (_, n) => preset(n));
+    fs.writeFileSync(file, JSON.stringify(raw));
+    await assert.rejects(createStore(file).getPublic(), /Presets are invalid/);
+  });
+});

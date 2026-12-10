@@ -3,14 +3,13 @@ import { applyPersonOrder, normalizeOrder } from "../order.ts";
 import { dayPlan, displayedStatus, formatMinutes, localYmd, parseHm, prefersDarkInk, routineFor, routinePlan, upcomingChange } from "../schedule.ts";
 import type { DayRow, DisplayedStatus } from "../schedule.ts";
 import { normalizeStatusText } from "../status.ts";
-import { INTERRUPT_ORDER } from "../types.ts";
+import { INTERRUPT_ORDER, MAX_PRESETS } from "../types.ts";
 import type { Background, DayEvent, Household, Interruptibility, Person } from "../types.ts";
 
 const DEVICE_KEY = "household-device-v1";
 const ORDER_BOOK_KEY = "whatsup-viewer-order-v1";
 const BACKGROUND_BOOK_KEY = "whatsup-viewer-backgrounds-v1";
 const SWATCHES = ["#3ea2b1", "#d17d83", "#41a777", "#d29d22", "#5e9bc9", "#bc7fc6", "#40a49a", "#d6856c"];
-const ASLEEP = { text: "Asleep", interruptibility: "dnd" as const };
 
 const INTERRUPT: Record<Interruptibility, { label: string; short: string }> = {
   available: { label: "Available", short: "Available" },
@@ -38,6 +37,10 @@ let state: Household | null = null;
 let pending: Household | null = null;
 let expandedId: string | null = null;
 let editingPresets = false;
+/** The preset row that is open in the editor. */
+let openPresetId: string | null = null;
+/** A preset being dragged by its grip. */
+let presetDrag: { id: string; pointer: number } | null = null;
 let editingEventId: string | null = null;
 /** Which list the day editor shows: today, or one of the two routines. */
 let dayTab: DayList = "today";
@@ -233,6 +236,14 @@ function onPointerDown(event: PointerEvent): void {
     event.preventDefault();
     return;
   }
+  const grip = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-preset-grip]") : null;
+  if (grip?.dataset.presetGrip) {
+    presetDrag = { id: grip.dataset.presetGrip, pointer: event.pointerId };
+    grip.setPointerCapture(event.pointerId);
+    grip.closest(".preset-row")?.classList.add("dragging");
+    event.preventDefault();
+    return;
+  }
   armPull(event);
   if (!(event.target instanceof Element)) return;
   if (event.target.closest(".status-rail, .panel, .status-edit, .who, [data-drag-handle]")) return;
@@ -281,6 +292,24 @@ function armPull(event: PointerEvent): void {
 }
 
 function onPointerMove(event: PointerEvent): void {
+  if (presetDrag && event.pointerId === presetDrag.pointer) {
+    const list = document.querySelector<HTMLElement>(".preset-list");
+    const dragging = list?.querySelector<HTMLElement>(`[data-preset-id="${CSS.escape(presetDrag.id)}"]`);
+    if (!list || !dragging) return;
+    event.preventDefault();
+    let placed = false;
+    for (const row of Array.from(list.querySelectorAll<HTMLElement>(".preset-row"))) {
+      if (row === dragging) continue;
+      const rect = row.getBoundingClientRect();
+      if (event.clientY < rect.top + rect.height / 2) {
+        list.insertBefore(dragging, row);
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) list.appendChild(dragging);
+    return;
+  }
   if (pullPointer === event.pointerId && !editingOrder && !dragId) {
     const dx = event.clientX - pullStartX;
     const dy = event.clientY - pullStartY;
@@ -322,6 +351,16 @@ function cancelHold(): void {
 }
 
 function onPointerUp(event: PointerEvent): void {
+  if (presetDrag && event.pointerId === presetDrag.pointer) {
+    const list = document.querySelector<HTMLElement>(".preset-list");
+    const personId = list?.closest<HTMLElement>("[data-person]")?.dataset.person;
+    const person = state?.people.find((item) => item.id === personId);
+    list?.querySelector(".preset-row.dragging")?.classList.remove("dragging");
+    presetDrag = null;
+    if (!list || !person) return;
+    reorderPresets(person, Array.from(list.querySelectorAll<HTMLElement>(".preset-row")).map((row) => row.dataset.presetId ?? ""));
+    return;
+  }
   if (pullPointer === event.pointerId) {
     const dx = event.clientX - pullStartX;
     const dy = event.clientY - pullStartY;
@@ -879,10 +918,6 @@ function presetHoldPanel(person: Person): string {
   </div>`;
 }
 
-function hasAsleep(person: Person): boolean {
-  return person.presets.some((preset) => preset.text.trim().toLowerCase() === "asleep");
-}
-
 function sameStatusText(a: string, b: string): boolean {
   return normalizeStatusText(a) === normalizeStatusText(b);
 }
@@ -907,12 +942,6 @@ function presetChoices(
   current?: { message: string; interruptibility: Interruptibility } | null,
 ): string {
   const chosen = selectedPresetId(person.presets, current);
-  const builtinSelected =
-    !chosen &&
-    !hasAsleep(person) &&
-    !!current &&
-    sameStatusText(current.message, ASLEEP.text) &&
-    current.interruptibility === ASLEEP.interruptibility;
   const chips = person.presets.map((preset) => {
     const on = preset.id === chosen;
     return `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-preset="${esc(preset.id)}" data-message="${esc(preset.text)}" data-interrupt="${preset.interruptibility}">${esc(preset.text)}</button>`;
@@ -924,11 +953,6 @@ function presetChoices(
       !chosen && !!current && sameStatusText(current.message, fallback) && current.interruptibility === person.defaultInterruptibility;
     chips.unshift(
       `<button class="chip${on ? " active" : ""}" type="button" data-action="${action}" data-builtin="default" data-message="${esc(fallback)}" data-interrupt="${person.defaultInterruptibility}">${esc(fallback)}</button>`,
-    );
-  }
-  if (!hasAsleep(person)) {
-    chips.push(
-      `<button class="chip${builtinSelected ? " active" : ""}" type="button" data-action="${action}" data-builtin="asleep" data-message="${ASLEEP.text}" data-interrupt="${ASLEEP.interruptibility}">${ASLEEP.text}</button>`,
     );
   }
   return chips.join("");
@@ -1084,7 +1108,6 @@ function writeNow(
   if (endField) endField.dataset.saved = endClock;
   messageField.dataset.saved = message;
   messageField.dataset.savedInterrupt = interrupt;
-  const presets = asleepPreset(latest, message.toLowerCase() === "asleep");
   savePatch(
     latest.id,
     {
@@ -1092,12 +1115,10 @@ function writeNow(
       interruptibility: interrupt,
       ...(statusSetAt ? { statusSetAt } : {}),
       ...(statusEndsAt !== undefined ? { statusEndsAt } : {}),
-      ...(presets ? { presets } : {}),
     },
     {
       ...handSet(latest, message, interrupt, statusSetAt),
       ...(statusEndsAt ? { statusExpiresAt: statusEndsAt, statusEndChosen: true } : {}),
-      ...(presets ? { presets } : {}),
     },
     false,
   );
@@ -1132,11 +1153,10 @@ function writeNext(
   // A typed end goes with Next. An untouched end keeps following the day.
   const nextEndsAt = (endChanged || latest.nextEndsAt) && endClock ? endAfter(endClock, Date.parse(nextAt)) : null;
   if (endField) endField.dataset.saved = endClock;
-  const presets = asleepPreset(latestPerson(latest), trimmed.toLowerCase() === "asleep");
   savePatch(
     latest.id,
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt, ...(presets ? { presets } : {}) },
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt, ...(presets ? { presets } : {}) },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt },
     false,
   );
 }
@@ -1232,8 +1252,8 @@ function addPresetFromInput(input: HTMLInputElement, renderAfter = true): void {
   if (input.dataset.adding === "1") return;
   const label = input.value.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!label) return;
-  if (person.presets.length >= 8) {
-    showBanner("Remove a preset first — eight is the limit.");
+  if (person.presets.length >= MAX_PRESETS) {
+    showBanner(`Remove a preset first — ${MAX_PRESETS} is the limit.`);
     return;
   }
   input.dataset.adding = "1";
@@ -1304,6 +1324,21 @@ function onKeyDown(event: KeyboardEvent): void {
     addPresetFromInput(target);
     return;
   }
+  if ((event.key === "ArrowUp" || event.key === "ArrowDown") && target instanceof HTMLElement && target.dataset.presetGrip) {
+    const personId = target.closest<HTMLElement>("[data-person]")?.dataset.person;
+    const person = state.people.find((item) => item.id === personId);
+    if (!person) return;
+    event.preventDefault();
+    const ids = person.presets.map((preset) => preset.id);
+    const from = ids.indexOf(target.dataset.presetGrip);
+    const to = from + (event.key === "ArrowUp" ? -1 : 1);
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to] ?? "", ids[from] ?? ""];
+    const id = target.dataset.presetGrip;
+    reorderPresets(person, ids);
+    document.querySelector<HTMLElement>(`[data-preset-grip="${CSS.escape(id)}"]`)?.focus();
+    return;
+  }
   if (event.key !== "Escape") return;
   if (!statusEditId && !expandedId && !availabilityId) return;
   event.preventDefault();
@@ -1312,7 +1347,7 @@ function onKeyDown(event: KeyboardEvent): void {
   else dismissConfig();
 }
 
-function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility, addAsleep: boolean): void {
+function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner(statusEditTarget === "next" ? "Type a Next status first." : "Type a status first.");
@@ -1320,20 +1355,15 @@ function saveChosenStatus(person: Person, message: string, interruptibility: Int
   }
   if (statusEditTarget === "next") {
     const time = document.querySelector<HTMLInputElement>('.status-edit [data-field="next-time"]')?.value ?? "";
-    saveNextStatus(person, trimmed, interruptibility, time, addAsleep);
+    saveNextStatus(person, trimmed, interruptibility, time);
     return;
   }
-  const presets = asleepPreset(person, addAsleep);
   statusEditId = null;
-  savePatch(
-    person.id,
-    { message: trimmed, interruptibility, ...(presets ? { presets } : {}) },
-    { ...handSet(person, trimmed, interruptibility), ...(presets ? { presets } : {}) },
-  );
+  savePatch(person.id, { message: trimmed, interruptibility }, handSet(person, trimmed, interruptibility));
   showBanner("Saved");
 }
 
-function saveNextStatus(person: Person, message: string, interruptibility: Interruptibility, time: string, addAsleep: boolean): void {
+function saveNextStatus(person: Person, message: string, interruptibility: Interruptibility, time: string): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner("Type a Next status first.");
@@ -1344,12 +1374,11 @@ function saveNextStatus(person: Person, message: string, interruptibility: Inter
     showBanner("Choose a time for Next.");
     return;
   }
-  const presets = asleepPreset(person, addAsleep);
   statusEditId = null;
   savePatch(
     person.id,
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, ...(presets ? { presets } : {}) },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt: null },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt: null },
   );
   showBanner("Saved");
 }
@@ -1361,12 +1390,6 @@ function choiceFromChip(person: Person, target: HTMLElement): { message: string;
   const message = (preset?.text ?? target.dataset.message ?? "").replace(/\s+/g, " ").trim().slice(0, 140);
   if (!message) return null;
   return { message, interruptibility };
-}
-
-function asleepPreset(person: Person, addAsleep: boolean): Person["presets"] | null {
-  // Presets belong to the person. Someone setting another person's status leaves them alone.
-  if (!addAsleep || !isSelf(person) || hasAsleep(person) || person.presets.length >= 8) return null;
-  return [...person.presets, { id: uid(), ...ASLEEP }];
 }
 
 function othersStatusPanel(person: Person, now: Date): string {
@@ -1453,21 +1476,9 @@ function photoNow(background: Background): string {
 function presetsHtml(person: Person): string {
   if (editingPresets) {
     return `<div class="row-head"><h3>Presets</h3><button class="btn ghost" type="button" data-action="done-presets">Done</button></div>
-      <div class="chips">${presetAdder()}</div>
-      ${person.presets
-        .map(
-          (preset) => `<div class="preset-card">
-            <label class="field">Status <input data-field="preset-text" data-preset="${esc(preset.id)}" type="text" maxlength="140" value="${esc(preset.text)}"></label>
-            <div class="mini-picks">
-              ${INTERRUPT_ORDER.map(
-                (key) =>
-                  `<button type="button" data-action="preset-interrupt" data-preset="${esc(preset.id)}" data-value="${key}" aria-pressed="${preset.interruptibility === key ? "true" : "false"}">${esc(INTERRUPT[key].short)}</button>`,
-              ).join("")}
-            </div>
-            <button class="btn ghost" type="button" data-action="remove-preset" data-preset="${esc(preset.id)}">Remove</button>
-          </div>`,
-        )
-        .join("")}`;
+      <p class="hint">Drag ≡ to reorder. Tap a preset to change its words.</p>
+      <ol class="preset-list">${person.presets.map((preset) => presetRow(preset)).join("")}</ol>
+      <div class="chips">${presetAdder()}</div>`;
   }
   const shown = displayedStatus(person, new Date());
   return `<div class="row-head"><h3>Presets</h3><button class="btn ghost" type="button" data-action="edit-presets">Edit</button></div>
@@ -1480,6 +1491,51 @@ function presetsHtml(person: Person): string {
         .join("")}
       ${presetAdder()}
     </div>`;
+}
+
+/**
+ * One preset in the editor: [≡  › STATUS — At my desk  (icons)  🗑].
+ * On a phone the header keeps only the chosen availability icon; opening the row shows all three.
+ */
+function presetRow(preset: Person["presets"][number]): string {
+  const id = esc(preset.id);
+  const open = openPresetId === preset.id;
+  const pick = (key: Interruptibility, withLabel: boolean) =>
+    `<button class="${withLabel ? "pick" : "avail-icon"}" type="button" data-action="preset-interrupt" data-preset="${id}" data-value="${key}" aria-pressed="${preset.interruptibility === key ? "true" : "false"}" aria-label="${esc(preset.text)}: ${esc(INTERRUPT[key].label)}">${icon(key)}${withLabel ? `<span>${esc(INTERRUPT[key].label)}</span>` : ""}</button>`;
+  return `<li class="preset-row${open ? " open" : ""}" data-preset-id="${id}">
+      <div class="preset-head">
+        <button class="grip" type="button" data-preset-grip="${id}" aria-label="Drag ${esc(preset.text)} to reorder. Arrow keys move it."><i></i><i></i><i></i></button>
+        <button class="preset-toggle" type="button" data-action="toggle-preset" data-preset="${id}" aria-expanded="${open ? "true" : "false"}">
+          <span class="chev" aria-hidden="true">›</span>
+          <span class="preset-kicker">Status</span>
+          <span class="preset-name">${esc(preset.text)}</span>
+        </button>
+        <span class="preset-avail">${INTERRUPT_ORDER.map((key) => pick(key, false)).join("")}</span>
+        <span class="preset-avail-one" aria-hidden="true">${icon(preset.interruptibility)}</span>
+        <button class="icon-btn" type="button" data-action="remove-preset" data-preset="${id}" aria-label="Delete ${esc(preset.text)}">${trashIcon()}</button>
+      </div>
+      ${
+        open
+          ? `<div class="preset-body">
+        <label class="field">Status <input data-field="preset-text" data-preset="${id}" type="text" maxlength="140" value="${esc(preset.text)}"></label>
+        <div class="picks" role="group" aria-label="Availability">${INTERRUPT_ORDER.map((key) => pick(key, true)).join("")}</div>
+      </div>`
+          : ""
+      }
+    </li>`;
+}
+
+function trashIcon(): string {
+  return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7h15M9.5 7V4.8h5V7M7 7l.9 12.2h8.2L17 7M10.3 10.5v5.5M13.7 10.5v5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+
+/** Saves presets in the order given by ids, leaving out any id that no longer exists. */
+function reorderPresets(person: Person, ids: string[]): void {
+  const byId = new Map(person.presets.map((preset) => [preset.id, preset]));
+  const presets = ids.map((id) => byId.get(id)).filter((preset): preset is Person["presets"][number] => Boolean(preset));
+  if (presets.length !== person.presets.length) return;
+  if (presets.every((preset, index) => preset.id === person.presets[index]?.id)) return;
+  savePatch(person.id, { presets }, { presets });
 }
 
 function foldOpen(key: string): string {
@@ -1884,7 +1940,7 @@ function onClick(event: MouseEvent): void {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
     const time = target.closest(".status-col")?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? nextTimeValue(person.nextAt);
-    saveNextStatus(person, choice.message, choice.interruptibility, time, target.dataset.builtin === "asleep");
+    saveNextStatus(person, choice.message, choice.interruptibility, time);
     return;
   }
   if (action === "start-add-preset") {
@@ -1905,23 +1961,13 @@ function onClick(event: MouseEvent): void {
   if (action === "use-status-choice") {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
-    saveChosenStatus(person, choice.message, choice.interruptibility, target.dataset.builtin === "asleep");
+    saveChosenStatus(person, choice.message, choice.interruptibility);
     return;
   }
   if (action === "clear-next") {
     statusEditId = null;
     savePatch(person.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null });
     showBanner("Saved");
-    return;
-  }
-  if (action === "add-asleep") {
-    if (person.presets.length >= 8) {
-      showBanner("Remove a preset first — eight is the limit.");
-      return;
-    }
-    const presets = [...person.presets, { id: uid(), ...ASLEEP }];
-    savePatch(person.id, { presets }, { presets });
-    showBanner("Asleep added");
     return;
   }
   if (action === "quick-now" || action === "quick-next") {
@@ -1974,22 +2020,25 @@ function onClick(event: MouseEvent): void {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
     statusEditId = null;
-    const presets = asleepPreset(person, target.dataset.builtin === "asleep");
-    savePatch(
-      person.id,
-      { message: choice.message, interruptibility: choice.interruptibility, ...(presets ? { presets } : {}) },
-      { ...handSet(person, choice.message, choice.interruptibility), ...(presets ? { presets } : {}) },
-    );
+    savePatch(person.id, choice, handSet(person, choice.message, choice.interruptibility));
+    return;
+  }
+  if (action === "toggle-preset") {
+    flushDebounce();
+    openPresetId = openPresetId === target.dataset.preset ? null : (target.dataset.preset ?? null);
+    render();
     return;
   }
   if (action === "edit-presets") {
     editingPresets = true;
+    openPresetId = null;
     render();
     return;
   }
   if (action === "done-presets") {
     flushDebounce();
     editingPresets = false;
+    openPresetId = null;
     render();
     return;
   }

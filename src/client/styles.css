@@ -741,6 +741,7 @@ select:focus-visible {
 .pick svg { width: 18px; height: 18px; }
 
 .pick[aria-checked="true"],
+.preset-body .pick[aria-pressed="true"],
 .mini-picks button[aria-pressed="true"] {
   background: var(--accent, #3ea2b1);
   color: var(--accent-ink, #1a1714);
@@ -784,15 +785,101 @@ select:focus-visible {
   border-color: var(--accent, #3ea2b1);
 }
 
-.preset-card {
-  background: #fff;
-  border: 1px solid var(--line);
+/* Presets in the editor: one tinted row each, with a colored header bar. Tap the header to open it. */
+.preset-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+
+.preset-row {
+  border: 1px solid color-mix(in srgb, var(--accent, #3ea2b1) 35%, #e7e5e4);
   border-radius: 12px;
-  padding: 10px;
+  background: color-mix(in srgb, var(--accent, #3ea2b1) 6%, #fff);
+  overflow: hidden;
+}
+
+.preset-row.dragging { opacity: 0.85; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); }
+
+.preset-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 6px 0 0;
+  background: color-mix(in srgb, var(--accent, #3ea2b1) 22%, #fff);
+}
+
+.preset-head .grip {
+  align-self: stretch;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 8px;
+  justify-content: center;
+  align-items: center;
+  gap: 3px;
+  width: 32px;
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: #57534e;
+  cursor: grab;
+  touch-action: none;
+}
+
+.preset-head .grip i { display: block; width: 14px; height: 2px; border-radius: 1px; background: currentColor; }
+
+.preset-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: #1c1917;
+  padding: 10px 0;
+  text-align: left;
+}
+
+.preset-toggle .chev { display: inline-block; transition: transform 0.15s; font-size: 16px; line-height: 1; }
+.preset-row.open .preset-toggle .chev { transform: rotate(90deg); }
+
+.preset-kicker { font-size: 11px; font-weight: 750; letter-spacing: 0.06em; text-transform: uppercase; color: #57534e; }
+
+.preset-name { min-width: 0; font-size: 15px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.preset-avail { display: flex; gap: 4px; flex: none; }
+
+.preset-avail .avail-icon,
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border: 1px solid #d6d3d1;
+  border-radius: 8px;
+  background: #fff;
+  color: #44403c;
+  padding: 0;
+}
+
+.preset-avail .avail-icon svg,
+.icon-btn svg,
+.preset-avail-one svg { width: 18px; height: 18px; }
+
+.preset-avail .avail-icon[aria-pressed="true"] {
+  background: var(--accent, #3ea2b1);
+  border-color: var(--accent, #3ea2b1);
+  color: var(--accent-ink, #1a1714);
+}
+
+.preset-avail-one { display: none; flex: none; color: #44403c; }
+
+.preset-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
+
+.preset-body .picks { margin-top: 0; }
+
+/* On a phone the header shows only the chosen availability. Opening the row shows all three. */
+@media (max-width: 600px) {
+  .preset-avail { display: none; }
+  .preset-avail-one { display: grid; place-items: center; width: 24px; }
 }
 
 .day-head { margin-top: 16px; }
@@ -939,7 +1026,7 @@ select:focus-visible {
 
 /* A group of buttons, left-aligned and wrapping on narrow screens. */
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.agenda .actions .btn, .row-head .btn, .preset-card .btn { min-height: 36px; padding: 6px 12px; font-size: 14px; }
+.agenda .actions .btn, .row-head .btn { min-height: 36px; padding: 6px 12px; font-size: 14px; }
 
 .add-form .btn { margin-top: 8px; }
 
