@@ -38,9 +38,11 @@ Each person can lay out a whole day under **My day**. A block has words, an avai
 
 - **Weekdays** repeats Monday to Friday.
 - **Weekends** repeats Saturday and Sunday.
-- **Today** holds blocks for this date only. They sit on top of the routine.
+- **‹ Today ›** holds blocks for one date only. They sit on top of the routine. The arrows flip to tomorrow and up to three weeks ahead, so you can plan a day the night before. Calendar events load about three days ahead.
 
 The bar plays the day as the clock moves: each block shows from its start to its end, and the person's default status (for example "Open") shows in the gaps. A block whose end is earlier than its start runs past midnight. A routine holds up to 24 blocks.
+
+Each block in the list has **Edit** and **Copy**. Copy offers Tomorrow (or Next day), Same day next week, Weekdays, and Weekend days; from a routine tab it offers Today, Tomorrow, and the other routine. Calendar events can be copied too, which makes them your own blocks. A copy that is already there is not added twice. The form for adding a new block is a separate card under the list.
 
 Blocks may overlap. Nothing is rejected or changed. The block that started later shows, and the earlier one comes back when the later one ends, if it is still running. The list marks both with **Overlaps**.
 
@@ -50,7 +52,7 @@ A status set by hand (typed, a preset, or the availability icon) shows until the
 
 Now and Next each have **Starts at** and **Ends at**. Ends at is filled in with the end the day already gives: the timer or the next block, whichever comes first. Type a different end to set it yourself. A typed end holds the status until that time, over any blocks or calendar events, and then the day takes over again. Clear the field to go back to the timer and the next block. A typed end applies to that one status only; the timer stays as it is for next time.
 
-Each bar is split side to side unless that person turns Next off on their own setup page. The choice is stored with them, and it starts on. Now, on the left, is the current status and when it started, with that availability shown beside it. Next, on the right, is a lighter tone of the same solid color, with a smaller availability mark for the upcoming change. Nothing scheduled has no availability mark. Hold the Now side of your own bar to set Now. Hold the Next side to set Next, including the time it starts. Asleep is one of the choices and means do not disturb. A Next you set is what the bar shows until that time; then it becomes Now the next time the board is opened or refreshed. If you have not set a Next, the Next side shows the soonest real change in the day: the next block or calendar event, or the return to an earlier block or to your default. The time says "since 9:00 AM" on the same day and includes the date when the status was set on another day. Setup keeps color, name, Show Next, and who can set your status in view. My day, Calendar, and Default status stay collapsed until you open them.
+Each bar is split side to side unless that person turns Next off on their own setup page. The choice is stored with them, and it starts on. Now, on the left, is the current status and when it started, with that availability shown beside it. Next, on the right, is a lighter tone of the same solid color, with a smaller availability mark for the upcoming change. Nothing scheduled has no availability mark. On your own bar, tap Now to set Now and tap Next to set Next, including when it starts and ends. Tap the availability icon for a small menu that changes only your availability. Tap your name for all of your settings. Tapping someone else's bar shows their status and their day. Asleep is one of the choices and means do not disturb. A Next you set is what the bar shows until that time; then it becomes Now the next time the board is opened or refreshed. If you have not set a Next, the Next side shows the soonest real change in the day: the next block or calendar event, or the return to an earlier block or to your default. The time says "since 9:00 AM" on the same day and includes the date when the status was set on another day. Setup keeps color, name, Show Next, and who can set your status in view. My day, Calendar, and Default status stay collapsed until you open them.
 
 The time on a bar is when the current message or interruptibility was set, for every person. Changing a name or background does not move it. A brand-new household stamps the starter statuses at the moment they are created. An older record that never stored a time gets one the next time the board is read: the last time that person's record was saved, or the time of that read if nothing earlier was stored. The status on a bar is worked out in the browser from the saved blocks, calendar events, hand-set status, and the phone's own clock, so an open board moves on by itself as blocks start and end. It does not ask the server for other people's edits until it is refreshed.
 
@@ -135,7 +137,7 @@ Locally, export the same variables in the shell, or leave the OAuth pair unset a
 
 ## Your order
 
-Press and hold **your own** bar to set your status. After a short hold, that bar shows your presets. Tap one to apply it. **Done** closes that edit. A hold does not start on someone else's bar. If your finger moves before the hold finishes, it stays a normal tap or scroll.
+A press and hold on your own bar still opens Set Now or Set Next, the same as a tap. If your finger moves before the hold finishes, it stays a normal tap or scroll.
 
 **Edit order** is separate. Tap it, then drag a handle. **Done** leaves that mode. A drag outside Edit order does not reorder the bars, so it does not fight the press-and-hold.
 

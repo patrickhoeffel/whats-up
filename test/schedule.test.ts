@@ -145,6 +145,23 @@ describe("a day of blocks", () => {
     );
   });
 
+  it("plans another date with its own one-day blocks and that day's routine", () => {
+    const planned = {
+      ...workday,
+      events: [oneOff("t", "Dentist", "10:00", "11:00", "2026-12-09"), oneOff("s", "Hike", "08:00", "12:00", "2026-12-12")],
+    };
+    const tomorrow = dayPlan(planned, at(18, 0, 9));
+    assert.deepEqual(
+      tomorrow.flatMap((row) => (row.kind === "block" ? [row.span.title] : [])),
+      ["Working", "Dentist", "Dinner"],
+    );
+    const saturday = dayPlan(planned, at(18, 0, 12));
+    assert.deepEqual(
+      saturday.flatMap((row) => (row.kind === "block" ? [row.span.title] : [])),
+      ["Sleeping in", "Hike"],
+    );
+  });
+
   it("lists today with the open time between blocks", () => {
     const rows = dayPlan(workday, now);
     assert.deepEqual(
