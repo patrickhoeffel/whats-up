@@ -561,7 +561,7 @@ function view(): string {
 
 function signInScreen(): string {
   return `<main class="stage">
-    <div class="who">${appMark()}<span>Household</span>${versionMark()}${clockHtml()}</div>
+    <div class="who">${appMark()}<span>Household</span>${clockHtml()}</div>
     <div class="board single">
     <h1 class="solo">Sign in with Google</h1>
     <p class="hint">Use the Google account for your place on this board. An account that is not part of the household cannot open it.</p>
@@ -572,7 +572,7 @@ function signInScreen(): string {
 
 function closedScreen(): string {
   return `<main class="stage">
-    <div class="who">${appMark()}<span>Household</span>${versionMark()}${clockHtml()}</div>
+    <div class="who">${appMark()}<span>Household</span>${clockHtml()}</div>
     <div class="board single">
     <h1 class="solo">Sign-in is not set up</h1>
     <p class="hint">This server is not configured for Google sign-in, so the board stays hidden.</p>
@@ -604,12 +604,14 @@ function clockDetails(): string {
 }
 
 /**
- * The current time, large, at the right of the banner. Hover or tap shows the full date, time, and time zone.
+ * The current time, large, at the right of the banner, with the app version centered under it.
+ * Hover or tap shows the full date, time, and time zone.
  * A one-second tick keeps both right without redrawing the board.
  */
 function clockHtml(): string {
   return `<span class="clock-wrap${clockOpen ? " open" : ""}">
       <button class="clock" type="button" aria-expanded="${clockOpen ? "true" : "false"}" aria-describedby="clock-tip">${esc(clockText())}</button>
+      ${versionMark()}
       <span class="clock-tip" id="clock-tip" role="tooltip">${esc(clockDetails())}</span>
     </span>`;
 }
@@ -628,7 +630,6 @@ function identityBar(): string {
           ${session.people.map((person) => `<option value="${esc(person.id)}"${person.id === session.personId ? " selected" : ""}>${esc(person.name)}</option>`).join("")}
         </select>
       </label>
-      ${versionMark()}
       <span class="who-actions">
         <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
         <button type="button" data-action="refresh-board">Refresh</button>
@@ -640,7 +641,6 @@ function identityBar(): string {
   return `<div class="who">
     ${appMark()}
     <span>${esc(name)}${session.email ? ` · ${esc(session.email)}` : ""}</span>
-    ${versionMark()}
     <span class="who-actions">
       <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
       <button type="button" data-action="refresh-board">Refresh</button>

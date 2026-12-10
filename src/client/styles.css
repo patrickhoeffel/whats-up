@@ -69,9 +69,11 @@ select:focus-visible {
   line-height: 1.35;
 }
 
-.who-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.who-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
 
-.clock-wrap { position: relative; margin-left: auto; }
+.clock-wrap { position: relative; margin-left: auto; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+/* Beside the buttons, the clock sits right after them; alone, it still goes to the right. */
+.who-actions + .clock-wrap { margin-left: 0; }
 
 .clock-tip {
   display: none;
@@ -131,8 +133,8 @@ select:focus-visible {
 }
 
 .version {
-  margin-left: auto;
   color: #d6d3d1;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
   font-weight: 650;
