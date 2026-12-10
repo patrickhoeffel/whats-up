@@ -561,7 +561,7 @@ function view(): string {
 
 function signInScreen(): string {
   return `<main class="stage">
-    <div class="who">${appMark()}<span>Household</span>${clockHtml()}</div>
+    <div class="who"><div class="who-main">${appMark()}<span>Household</span></div>${clockHtml()}</div>
     <div class="board single">
     <h1 class="solo">Sign in with Google</h1>
     <p class="hint">Use the Google account for your place on this board. An account that is not part of the household cannot open it.</p>
@@ -572,7 +572,7 @@ function signInScreen(): string {
 
 function closedScreen(): string {
   return `<main class="stage">
-    <div class="who">${appMark()}<span>Household</span>${clockHtml()}</div>
+    <div class="who"><div class="who-main">${appMark()}<span>Household</span></div>${clockHtml()}</div>
     <div class="board single">
     <h1 class="solo">Sign-in is not set up</h1>
     <p class="hint">This server is not configured for Google sign-in, so the board stays hidden.</p>
@@ -623,6 +623,7 @@ function appMark(): string {
 function identityBar(): string {
   if (!session.oauthConfigured) {
     return `<div class="who">
+      <div class="who-main">
       ${appMark()}
       <label class="who-pick">Google sign-in is not set up. This browser is
         <select data-field="dev-person" aria-label="Who this browser is">
@@ -634,18 +635,21 @@ function identityBar(): string {
         <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
         <button type="button" data-action="refresh-board">Refresh</button>
       </span>
+      </div>
       ${clockHtml()}
     </div>`;
   }
   const name = session.people.find((person) => person.id === session.personId)?.name ?? "Signed in";
   return `<div class="who">
+    <div class="who-main">
     ${appMark()}
-    <span>${esc(name)}${session.email ? ` · ${esc(session.email)}` : ""}</span>
+    <span>${esc(name)}${session.email ? `<span class="who-email"> · ${esc(session.email)}</span>` : ""}</span>
     <span class="who-actions">
       <button type="button" data-action="edit-order">${editingOrder ? "Done" : "Edit order"}</button>
       <button type="button" data-action="refresh-board">Refresh</button>
       <button type="button" data-action="sign-out">Sign out</button>
     </span>
+    </div>
     ${clockHtml()}
   </div>`;
 }
