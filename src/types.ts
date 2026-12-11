@@ -93,6 +93,8 @@ export type Person = {
   statusExpiresAt: string | null;
   /** True when the person typed that end time. The status then holds over blocks until it. */
   statusEndChosen: boolean;
+  /** A note on the hand-set status, shown at the bottom of the bar. Empty when there is none. */
+  statusNote: string;
   /** Shown in the gaps between blocks. */
   defaultMessage: string;
   defaultInterruptibility: Interruptibility;
@@ -104,6 +106,8 @@ export type Person = {
   nextAt: string | null;
   /** A typed end for Next. Null means Next follows the timer and gives way to the next block. */
   nextEndsAt: string | null;
+  /** A note on the planned Next. It moves to the status when Next starts. */
+  nextNote: string;
   /** Gmail address linked to this person. Tokens stay on the server. */
   googleEmail: string | null;
   hasCalendar: boolean;

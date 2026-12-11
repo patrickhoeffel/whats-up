@@ -28,11 +28,13 @@ function personFor(person: Person, viewer: string): Person {
     statusSetAt: null,
     statusExpiresAt: null,
     statusEndChosen: false,
+    statusNote: "",
     defaultMessage: "",
     nextMessage: null,
     nextInterruptibility: null,
     nextAt: null,
     nextEndsAt: null,
+    nextNote: "",
     googleEmail: null,
     hasCalendar: false,
   };

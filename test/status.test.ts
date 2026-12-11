@@ -92,6 +92,31 @@ describe("status time and default", () => {
     assert.equal(due.nextEndsAt, null);
   });
 
+  it("moves Next's note onto the status it becomes, and drops a note when the status reverts", () => {
+    const due = {
+      message: "On a call",
+      interruptibility: "busy",
+      defaultMessage: "Open",
+      defaultInterruptibility: "available",
+      defaultDurationMinutes: 60,
+      statusSetAt: "2026-12-08T18:00:00.000Z",
+      statusExpiresAt: null,
+      statusEndChosen: false,
+      statusNote: "Old note",
+      nextMessage: "Driving",
+      nextInterruptibility: "busy",
+      nextAt: "2026-12-08T22:00:00.000Z",
+      nextEndsAt: null,
+      nextNote: "Text me",
+    } as StoredPerson;
+    assert.equal(applyDueNext([due], new Date("2026-12-08T22:05:00.000Z")), true);
+    assert.equal(due.statusNote, "Text me");
+    assert.equal(due.nextNote, "");
+    assert.equal(revertExpiredStatuses([due], new Date("2026-12-08T23:05:00.000Z")), true);
+    assert.equal(due.message, "Open");
+    assert.equal(due.statusNote, "");
+  });
+
   it("stamps every starter status, and fills a missing stamp the next time the board is read", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "household-stamp-"));
     const file = path.join(dir, "household.json");
@@ -217,6 +242,24 @@ describe("status time and default", () => {
         (await patch({ nextMessage: "Delectable", nextInterruptibility: "busy", nextAt: "2099-01-01T17:00:00.000Z", nextEndsAt: "2099-01-01T16:00:00.000Z" })).status,
         400,
       );
+
+      type Notes = { people: Array<{ id: string; message: string; statusNote: string; nextNote: string; statusSetAt: string | null }> };
+      const notesOf = async (res: Response) => ((await res.json()) as Notes).people.find((person) => person.id === "patrick");
+      const noted = await notesOf(await patch({ message: "Driving", interruptibility: "busy", statusNote: "  Text me,\n I'll call back  " }));
+      assert.equal(noted?.statusNote, "Text me, I'll call back");
+      // A note alone changes nothing else.
+      const renoted = await notesOf(await patch({ statusNote: "Back by 3" }));
+      assert.equal(renoted?.statusNote, "Back by 3");
+      assert.equal(renoted?.statusSetAt, noted?.statusSetAt);
+      // A new status without a note has none.
+      assert.equal((await notesOf(await patch({ message: "Home", interruptibility: "available" })))?.statusNote, "");
+      const nextNoted = await notesOf(
+        await patch({ nextMessage: "Dentist", nextInterruptibility: "busy", nextAt: "2099-01-01T17:00:00.000Z", nextNote: "Bring the card" }),
+      );
+      assert.equal(nextNoted?.nextNote, "Bring the card");
+      assert.equal((await notesOf(await patch({ nextMessage: "Dentist", nextInterruptibility: "busy", nextAt: "2099-01-01T17:00:00.000Z" })))?.nextNote, "");
+      assert.equal((await notesOf(await patch({ nextMessage: null })))?.nextNote, "");
+      assert.equal((await patch({ statusNote: 5 })).status, 400);
     } finally {
       await new Promise<void>((resolve, reject) => app.server.close((error) => (error ? reject(error) : resolve())));
       fs.rmSync(dir, { recursive: true, force: true });
