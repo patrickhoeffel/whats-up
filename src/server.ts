@@ -32,7 +32,7 @@ import {
   StoreError,
 } from "./store.ts";
 import type { DayEvent, Household, StoredHousehold, StoredPerson } from "./types.ts";
-import { MAX_PRESETS, PERSON_IDS } from "./types.ts";
+import { MAX_NOTE, MAX_PRESETS, PERSON_IDS } from "./types.ts";
 import type { Store } from "./store.ts";
 import { appVersion, loadAppVersion } from "./version.ts";
 
@@ -242,6 +242,13 @@ function applyPatch(person: StoredPerson, body: unknown): void {
   // Setting a status by hand restarts its timer, even when the words match what was stored.
   // The bar may have been showing a block, and this choice now covers it.
   if ("message" in patch || "interruptibility" in patch || chosenStart) noteStatusChange(person, chosenStart ?? new Date(), chosenStart !== null);
+  // A note goes with the status it was written for. A new status without one has none.
+  if ("statusNote" in patch) {
+    if (typeof patch.statusNote !== "string") throw new HttpError(400, "Note is invalid");
+    person.statusNote = cleanText(patch.statusNote, MAX_NOTE);
+  } else if ("message" in patch || "interruptibility" in patch) {
+    person.statusNote = "";
+  }
   // A typed end holds the status over blocks until then. Null goes back to the timer and the next block.
   if ("statusEndsAt" in patch) {
     if (!("message" in patch || "interruptibility" in patch || chosenStart)) {
@@ -281,6 +288,7 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       person.nextInterruptibility = null;
       person.nextAt = null;
       person.nextEndsAt = null;
+      person.nextNote = "";
     } else {
       if (typeof patch.nextMessage !== "string") throw new HttpError(400, "Next status is invalid");
       const nextMessage = cleanText(patch.nextMessage, 140);
@@ -294,6 +302,8 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       person.nextInterruptibility = nextInterruptibility;
       person.nextAt = snapQuarter(new Date(at)).toISOString();
       person.nextEndsAt = null;
+      if (patch.nextNote !== undefined && typeof patch.nextNote !== "string") throw new HttpError(400, "Next's note is invalid");
+      person.nextNote = cleanText(patch.nextNote, MAX_NOTE);
       if (patch.nextEndsAt != null) {
         const ends = typeof patch.nextEndsAt === "string" ? Date.parse(patch.nextEndsAt) : Number.NaN;
         if (!Number.isFinite(ends)) throw new HttpError(400, "Next's end is invalid");

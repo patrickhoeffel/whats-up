@@ -59,6 +59,7 @@ export type StatusPerson = SchedulePerson &
     | "statusSetAt"
     | "statusExpiresAt"
     | "statusEndChosen"
+    | "statusNote"
     | "defaultMessage"
     | "defaultInterruptibility"
     | "defaultDurationMinutes"
@@ -66,6 +67,7 @@ export type StatusPerson = SchedulePerson &
     | "nextInterruptibility"
     | "nextAt"
     | "nextEndsAt"
+    | "nextNote"
   >;
 
 type RRule = {
@@ -253,7 +255,14 @@ export function scheduledAt(spans: Span[], priority: CalendarPriority, at: numbe
   return priority === "calendar" ? (calendar ?? own) : (own ?? calendar);
 }
 
-type HandSet = { message: string; interruptibility: Interruptibility; setMs: number; expiresMs: number | null; endChosen: boolean };
+type HandSet = {
+  message: string;
+  interruptibility: Interruptibility;
+  note: string;
+  setMs: number;
+  expiresMs: number | null;
+  endChosen: boolean;
+};
 
 /** The hand-set status as of this instant. A planned Next that has come due counts, as the server will apply it on its next read. */
 function handSetAt(person: StatusPerson, at: number): HandSet {
@@ -263,11 +272,19 @@ function handSetAt(person: StatusPerson, at: number): HandSet {
     const minutes = person.defaultDurationMinutes;
     const typedEnd = person.nextEndsAt ? Date.parse(person.nextEndsAt) : Number.NaN;
     if (Number.isFinite(typedEnd) && typedEnd > nextAt) {
-      return { message: nextMessage, interruptibility: person.nextInterruptibility ?? "busy", setMs: nextAt, expiresMs: typedEnd, endChosen: true };
+      return {
+        message: nextMessage,
+        interruptibility: person.nextInterruptibility ?? "busy",
+        note: person.nextNote ?? "",
+        setMs: nextAt,
+        expiresMs: typedEnd,
+        endChosen: true,
+      };
     }
     return {
       message: nextMessage,
       interruptibility: person.nextInterruptibility ?? "busy",
+      note: person.nextNote ?? "",
       setMs: nextAt,
       expiresMs: minutes ? nextAt + minutes * 60_000 : null,
       endChosen: false,
@@ -277,6 +294,7 @@ function handSetAt(person: StatusPerson, at: number): HandSet {
   return {
     message: person.message.trim(),
     interruptibility: person.interruptibility,
+    note: person.statusNote ?? "",
     setMs: person.statusSetAt ? Date.parse(person.statusSetAt) : Number.NaN,
     expiresMs: Number.isFinite(expires) ? expires : null,
     endChosen: Boolean(person.statusEndChosen) && Number.isFinite(expires),
@@ -298,7 +316,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
     return {
       message: hand.message,
       interruptibility: hand.interruptibility,
-      note: "",
+      note: hand.note,
       source: "status",
       fromCalendar: false,
       since: Number.isFinite(hand.setMs) ? new Date(hand.setMs) : null,
@@ -419,6 +437,7 @@ export function timeline(person: StatusPerson, now: Date): { segments: Segment[]
     statusSetAt: null,
     statusExpiresAt: null,
     statusEndChosen: false,
+    statusNote: "",
   };
   const segments: Segment[] = [];
   let t = dayStart;

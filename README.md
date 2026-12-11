@@ -42,7 +42,7 @@ Each person can lay out a whole day under **My day**. A block has words, an avai
 
 The bar plays the day as the clock moves: each block shows from its start to its end, and the person's default status (for example "Open") shows in the gaps. A block whose end is earlier than its start runs past midnight. A routine holds up to 24 blocks.
 
-A block can carry an optional **Note** of up to 200 characters, such as "Text me, I'll call back." It shows in small italics at the bottom of the bar while that block is Now or Next, and when the bar is swiped to it, and under the block's name in the day list. Copying a block copies its note. Statuses set by hand and calendar events have no note.
+A block can carry an optional **Note** of up to 200 characters, such as "Text me, I'll call back." It shows in small italics at the bottom of the bar while that block is Now or Next, and when the bar is swiped to it, and under the block's name in the day list. Copying a block copies its note, and **Use as status** keeps it. Now and Next have a **Note** field too, in the Set Now and Set Next popups and in the full editor. A note on Now stays with that status until it ends or you set a new one. A note on Next moves to Now when Next starts. Picking a preset keeps whatever is in the Note field. Calendar events have no note.
 
 Each block in the list has **Edit** and **Copy**. Copy offers Tomorrow (or Next day), Same day next week, Weekdays, and Weekend days; from a routine tab it offers Today, Tomorrow, and the other routine. Calendar events can be copied too, which makes them your own blocks. A copy that is already there is not added twice. The form for adding a new block is a separate card under the list.
 

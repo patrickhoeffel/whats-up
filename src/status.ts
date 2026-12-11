@@ -13,6 +13,7 @@ export function revertExpiredStatuses(people: StoredPerson[], now: Date): boolea
     person.statusSetAt = new Date(expiry).toISOString();
     person.statusExpiresAt = null;
     person.statusEndChosen = false;
+    person.statusNote = "";
     changed = true;
   }
   return changed;
@@ -43,6 +44,7 @@ export function applyDueNext(people: StoredPerson[], now: Date): boolean {
     person.message = person.nextMessage;
     person.interruptibility = person.nextInterruptibility ?? person.interruptibility;
     person.statusSetAt = new Date(at).toISOString();
+    person.statusNote = person.nextNote;
     const typedEnd = person.nextEndsAt ? Date.parse(person.nextEndsAt) : Number.NaN;
     if (Number.isFinite(typedEnd) && typedEnd > at) {
       person.statusExpiresAt = new Date(typedEnd).toISOString();
@@ -56,6 +58,7 @@ export function applyDueNext(people: StoredPerson[], now: Date): boolean {
     person.nextInterruptibility = null;
     person.nextAt = null;
     person.nextEndsAt = null;
+    person.nextNote = "";
     changed = true;
   }
   return changed;

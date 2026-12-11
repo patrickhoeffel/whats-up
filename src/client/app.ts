@@ -1010,6 +1010,7 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
   const current = next ? (person.nextMessage ? { message: person.nextMessage, interruptibility: interrupt } : null) : { message, interruptibility: interrupt };
   const timeValue = next ? (quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt)) : nowStartValue(shown.since?.toISOString() ?? null);
   const endValue = next ? nextEndValue(person) : nowEndValue(person, shown);
+  const note = next ? (person.nextNote ?? "") : shown.note;
   return `<div class="chips">
       ${presetChoices(person, presetAction, current)}
       ${own ? presetAdder() : ""}
@@ -1020,6 +1021,13 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
     <div class="picks">
       ${interruptPicksInner(next ? "choose-next-interrupt" : "choose-now-interrupt", interrupt)}
     </div>
+    ${
+      own
+        ? `<label class="field">Note
+      <input data-field="${next ? "next-note" : "now-note"}" type="text" maxlength="${MAX_NOTE}" data-saved="${esc(note)}" value="${esc(note)}" placeholder="Optional. Shown at the bottom of your bar" autocomplete="off">
+    </label>`
+        : ""
+    }
     ${
       own
         ? `<div class="times">
@@ -1228,7 +1236,13 @@ function latestPerson(person: Person): Person {
 /**
  * A status set by hand, with the stamps the server will give it, so the bar shows it before the save returns.
  */
-function handSet(person: Person, message: string, interruptibility: Interruptibility, startIso: string | null = null): Partial<Person> {
+function handSet(
+  person: Person,
+  message: string,
+  interruptibility: Interruptibility,
+  startIso: string | null = null,
+  note = "",
+): Partial<Person> {
   const minutes = person.defaultDurationMinutes;
   const at = startIso ? new Date(startIso) : null;
   // The same round times the server stamps, so the bar does not jump when the save returns.
@@ -1241,7 +1255,18 @@ function handSet(person: Person, message: string, interruptibility: Interruptibi
     statusSetAt: times.setAt.toISOString(),
     statusExpiresAt: times.expiresAt ? times.expiresAt.toISOString() : null,
     statusEndChosen: false,
+    statusNote: note,
   };
+}
+
+function cleanNote(value: string): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, MAX_NOTE);
+}
+
+/** What the Note field next to this control says, so picking a preset keeps a note you typed. */
+function noteBeside(target: HTMLElement): string {
+  const field = target.closest("[data-side]")?.querySelector<HTMLInputElement>('[data-field="now-note"], [data-field="next-note"]');
+  return field ? cleanNote(field.value) : "";
 }
 
 function writeNow(
@@ -1250,9 +1275,12 @@ function writeNow(
   interruptibility: Interruptibility | null,
   timeField: HTMLInputElement | null = null,
   endField: HTMLInputElement | null = null,
+  noteField: HTMLInputElement | null = null,
 ): void {
   const latest = latestPerson(person);
   const shown = displayedStatus(latest, new Date());
+  const note = noteField ? cleanNote(noteField.value) : shown.note;
+  const noteChanged = noteField !== null && note !== (noteField.dataset.saved ?? "");
   const message = messageField.value.replace(/\s+/g, " ").trim().slice(0, 140);
   const interrupt = interruptibility ?? shown.interruptibility;
   if (timeField) snapTimeField(timeField);
@@ -1263,8 +1291,17 @@ function writeNow(
   const endChanged = Boolean(endField && endClock !== (endField.dataset.saved ?? ""));
   // Only what the person changed is a status set by hand. The day may have moved on under an untouched editor.
   const touched = message !== (messageField.dataset.saved ?? "") || interrupt !== messageField.dataset.savedInterrupt;
-  if (!timeChanged && !touched && !endChanged) return;
-  if (!timeChanged && !endChanged && message === shown.message.trim() && interrupt === shown.interruptibility) return;
+  if (!timeChanged && !touched && !endChanged && !noteChanged) return;
+  if (!timeChanged && !endChanged && message === shown.message.trim() && interrupt === shown.interruptibility) {
+    if (!noteChanged) return;
+    // Only the note changed on a status set by hand: the status and its times stay as they are.
+    if (shown.source === "status") {
+      if (noteField) noteField.dataset.saved = note;
+      savePatch(latest.id, { statusNote: note }, { statusNote: note }, false);
+      return;
+    }
+    // A note on a block or the default sets those words by hand, so the note has a status to go with.
+  }
   // Clearing the words hands the bar back to the day.
   if (!message && shown.source !== "status") return;
   const statusSetAt = timeChanged && snapped ? nowTimeToIso(snapped, shown.since?.toISOString() ?? null) : null;
@@ -1277,16 +1314,18 @@ function writeNow(
   if (endField) endField.dataset.saved = endClock;
   messageField.dataset.saved = message;
   messageField.dataset.savedInterrupt = interrupt;
+  if (noteField) noteField.dataset.saved = note;
   savePatch(
     latest.id,
     {
       message,
       interruptibility: interrupt,
+      statusNote: note,
       ...(statusSetAt ? { statusSetAt } : {}),
       ...(statusEndsAt !== undefined ? { statusEndsAt } : {}),
     },
     {
-      ...handSet(latest, message, interrupt, statusSetAt),
+      ...handSet(latest, message, interrupt, statusSetAt, note),
       ...(statusEndsAt ? { statusExpiresAt: statusEndsAt, statusEndChosen: true } : {}),
     },
     false,
@@ -1300,12 +1339,14 @@ function writeNext(
   interruptibility: Interruptibility,
   closing: boolean,
   endField: HTMLInputElement | null = null,
+  noteField: HTMLInputElement | null = null,
 ): void {
   const latest = latestPerson(person);
+  const note = noteField ? cleanNote(noteField.value) : (latest.nextNote ?? "");
   const trimmed = rawMessage.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     if (latest.nextMessage) {
-      savePatch(latest.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null }, false);
+      savePatch(latest.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null, nextNote: "" }, false);
     }
     return;
   }
@@ -1318,14 +1359,23 @@ function writeNext(
   const endClock = endField ? (quarterClock(endField.value) ?? "") : "";
   const endChanged = Boolean(endField && endClock !== (endField.dataset.saved ?? ""));
   const sameTime = Boolean(latest.nextAt) && quarterClock(nextTimeValue(latest.nextAt)) === quarterClock(time);
-  if (trimmed === (latest.nextMessage ?? "") && interruptibility === latest.nextInterruptibility && sameTime && !endChanged) return;
+  if (
+    trimmed === (latest.nextMessage ?? "") &&
+    interruptibility === latest.nextInterruptibility &&
+    sameTime &&
+    !endChanged &&
+    note === (latest.nextNote ?? "")
+  ) {
+    return;
+  }
   // A typed end goes with Next. An untouched end keeps following the day.
   const nextEndsAt = (endChanged || latest.nextEndsAt) && endClock ? endAfter(endClock, Date.parse(nextAt)) : null;
   if (endField) endField.dataset.saved = endClock;
+  if (noteField) noteField.dataset.saved = note;
   savePatch(
     latest.id,
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt },
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt, nextNote: note },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt, nextNote: note },
     false,
   );
 }
@@ -1335,7 +1385,8 @@ function persistStatusSides(person: Person, root: HTMLElement, closing: boolean)
   const messageInput = nowRoot?.querySelector<HTMLInputElement | HTMLTextAreaElement>('[data-field="message"]');
   const nowTime = nowRoot?.querySelector<HTMLInputElement>('[data-field="now-time"]');
   const nowEnd = nowRoot?.querySelector<HTMLInputElement>('[data-field="now-end"]') ?? null;
-  if (nowRoot && messageInput) writeNow(person, messageInput, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime, nowEnd);
+  const nowNote = nowRoot?.querySelector<HTMLInputElement>('[data-field="now-note"]') ?? null;
+  if (nowRoot && messageInput) writeNow(person, messageInput, selectedInterrupt(nowRoot, "choose-now-interrupt"), nowTime, nowEnd, nowNote);
   const nextRoot = root.querySelector<HTMLElement>('[data-side="next"]');
   const nextMessage = nextRoot?.querySelector<HTMLInputElement>('[data-field="next-message"]');
   if (nextRoot && nextMessage) {
@@ -1344,14 +1395,16 @@ function persistStatusSides(person: Person, root: HTMLElement, closing: boolean)
     const interrupt = selectedInterrupt(nextRoot, "choose-next-interrupt") ?? latestPerson(person).nextInterruptibility ?? person.interruptibility;
     const nextEnd = nextRoot.querySelector<HTMLInputElement>('[data-field="next-end"]');
     if (nextEnd) snapTimeField(nextEnd);
+    const nextNote = nextRoot.querySelector<HTMLInputElement>('[data-field="next-note"]');
     // An untouched Next is left alone. Re-saving one that has already started would move it to tomorrow.
     const touched =
       nextMessage.value.replace(/\s+/g, " ").trim() !== (nextMessage.dataset.saved ?? "") ||
       interrupt !== nextMessage.dataset.savedInterrupt ||
       (nextTime ? (quarterClock(nextTime.value) ?? "") !== (nextTime.dataset.saved ?? "") : false) ||
-      (nextEnd ? (quarterClock(nextEnd.value) ?? "") !== (nextEnd.dataset.saved ?? "") : false);
+      (nextEnd ? (quarterClock(nextEnd.value) ?? "") !== (nextEnd.dataset.saved ?? "") : false) ||
+      (nextNote ? cleanNote(nextNote.value) !== (nextNote.dataset.saved ?? "") : false);
     if (!touched) return;
-    writeNext(person, nextMessage.value, nextTime?.value ?? "", interrupt, closing, nextEnd);
+    writeNext(person, nextMessage.value, nextTime?.value ?? "", interrupt, closing, nextEnd, nextNote);
     nextMessage.dataset.saved = nextMessage.value.replace(/\s+/g, " ").trim();
     nextMessage.dataset.savedInterrupt = interrupt;
     if (nextTime) nextTime.dataset.saved = quarterClock(nextTime.value) ?? "";
@@ -1527,7 +1580,7 @@ function onKeyDown(event: KeyboardEvent): void {
   else dismissConfig();
 }
 
-function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility): void {
+function saveChosenStatus(person: Person, message: string, interruptibility: Interruptibility, note = ""): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner(statusEditTarget === "next" ? "Type a Next status first." : "Type a status first.");
@@ -1535,15 +1588,15 @@ function saveChosenStatus(person: Person, message: string, interruptibility: Int
   }
   if (statusEditTarget === "next") {
     const time = document.querySelector<HTMLInputElement>('.status-edit [data-field="next-time"]')?.value ?? "";
-    saveNextStatus(person, trimmed, interruptibility, time);
+    saveNextStatus(person, trimmed, interruptibility, time, note);
     return;
   }
   statusEditId = null;
-  savePatch(person.id, { message: trimmed, interruptibility }, handSet(person, trimmed, interruptibility));
+  savePatch(person.id, { message: trimmed, interruptibility, statusNote: note }, handSet(person, trimmed, interruptibility, null, note));
   showBanner("Saved");
 }
 
-function saveNextStatus(person: Person, message: string, interruptibility: Interruptibility, time: string): void {
+function saveNextStatus(person: Person, message: string, interruptibility: Interruptibility, time: string, note = ""): void {
   const trimmed = message.replace(/\s+/g, " ").trim().slice(0, 140);
   if (!trimmed) {
     showBanner("Type a Next status first.");
@@ -1557,8 +1610,8 @@ function saveNextStatus(person: Person, message: string, interruptibility: Inter
   statusEditId = null;
   savePatch(
     person.id,
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt: null },
-    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt: null },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt: null, nextNote: note },
+    { nextMessage: trimmed, nextInterruptibility: interruptibility, nextAt, nextEndsAt: null, nextNote: note },
   );
   showBanner("Saved");
 }
@@ -1924,7 +1977,7 @@ function editRow(person: Person, id: string, list: DayList): string {
     ${blockFields(title, start, end, interruptibility, note)}
     <div class="actions">
       <button class="btn" type="submit">Done</button>
-      ${list === "today" && dayOffset === 0 ? `<button class="btn ghost" type="button" data-action="use-event" data-message="${esc(title)}" data-interrupt="${interruptibility}">Use as status</button>` : ""}
+      ${list === "today" && dayOffset === 0 ? `<button class="btn ghost" type="button" data-action="use-event" data-message="${esc(title)}" data-note="${esc(note)}" data-interrupt="${interruptibility}">Use as status</button>` : ""}
       <button class="btn ghost" type="button" data-action="delete-event" data-event="${esc(id)}" data-list="${list}">Delete</button>
     </div>
   </form></div>`;
@@ -2126,7 +2179,7 @@ function onClick(event: MouseEvent): void {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
     const time = target.closest(".status-col")?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? nextTimeValue(person.nextAt);
-    saveNextStatus(person, choice.message, choice.interruptibility, time);
+    saveNextStatus(person, choice.message, choice.interruptibility, time, noteBeside(target));
     return;
   }
   if (action === "start-add-preset") {
@@ -2147,12 +2200,12 @@ function onClick(event: MouseEvent): void {
   if (action === "use-status-choice") {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
-    saveChosenStatus(person, choice.message, choice.interruptibility);
+    saveChosenStatus(person, choice.message, choice.interruptibility, noteBeside(target));
     return;
   }
   if (action === "clear-next") {
     statusEditId = null;
-    savePatch(person.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null });
+    savePatch(person.id, { nextMessage: null }, { nextMessage: null, nextInterruptibility: null, nextAt: null, nextEndsAt: null, nextNote: "" });
     showBanner("Saved");
     return;
   }
@@ -2198,8 +2251,8 @@ function onClick(event: MouseEvent): void {
     const keepEnd = display.source === "status" && person.statusEndChosen && person.statusExpiresAt;
     savePatch(
       person.id,
-      { message, interruptibility: value, ...(keepEnd ? { statusEndsAt: person.statusExpiresAt } : {}) },
-      { ...handSet(person, message, value), ...(keepEnd ? { statusExpiresAt: person.statusExpiresAt, statusEndChosen: true } : {}) },
+      { message, interruptibility: value, statusNote: display.note, ...(keepEnd ? { statusEndsAt: person.statusExpiresAt } : {}) },
+      { ...handSet(person, message, value, null, display.note), ...(keepEnd ? { statusExpiresAt: person.statusExpiresAt, statusEndChosen: true } : {}) },
     );
     return;
   }
@@ -2214,7 +2267,8 @@ function onClick(event: MouseEvent): void {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
     statusEditId = null;
-    savePatch(person.id, choice, handSet(person, choice.message, choice.interruptibility));
+    const note = noteBeside(target);
+    savePatch(person.id, { ...choice, statusNote: note }, handSet(person, choice.message, choice.interruptibility, null, note));
     return;
   }
   if (action === "toggle-preset") {
@@ -2347,7 +2401,8 @@ function onClick(event: MouseEvent): void {
   if (action === "use-event") {
     const choice = choiceFromChip(person, target);
     if (!choice) return;
-    savePatch(person.id, choice, handSet(person, choice.message, choice.interruptibility));
+    const note = cleanNote(target.dataset.note ?? "");
+    savePatch(person.id, { ...choice, statusNote: note }, handSet(person, choice.message, choice.interruptibility, null, note));
     return;
   }
   if (action === "save-calendar") void saveCalendar(person.id);
@@ -2375,6 +2430,8 @@ function onInput(event: Event): void {
     field === "now-time" ||
     field === "next-end" ||
     field === "now-end" ||
+    field === "now-note" ||
+    field === "next-note" ||
     field === "edit-text" ||
     field === "edit-time" ||
     target.closest("form[data-edit-event]")

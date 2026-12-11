@@ -52,6 +52,7 @@ function person(overrides: Partial<StatusPerson> = {}): StatusPerson {
     statusSetAt: at(8).toISOString(),
     statusExpiresAt: null,
     statusEndChosen: false,
+    statusNote: "",
     defaultMessage: "Open",
     defaultInterruptibility: "available",
     defaultDurationMinutes: 60,
@@ -59,6 +60,7 @@ function person(overrides: Partial<StatusPerson> = {}): StatusPerson {
     nextInterruptibility: null,
     nextAt: null,
     nextEndsAt: null,
+    nextNote: "",
     events: [],
     routines: { weekday: [], weekend: [] },
     calendarPriority: "calendar",
@@ -96,9 +98,20 @@ describe("block notes", () => {
     assert.deepEqual(segments.slice(current, current + 3).map((item) => item.note), ["Door closed", "Door open", "At Grandma's"]);
   });
 
-  it("are empty for a status set by hand and for the default", () => {
-    const busy = person({ ...handSet("On a call", at(17, 45), at(18, 30)), routines: { weekday: [{ ...block("a", "Working", "17:00", "18:30"), note: "Door closed" }], weekend: [] } });
-    assert.equal(displayedStatus(busy, now).note, "");
+  it("show a status set by hand with its own note, and a planned Next with its note", () => {
+    const busy = person({
+      ...handSet("On a call", at(17, 45), at(18, 30)),
+      statusNote: "Back soon",
+      nextMessage: "Driving",
+      nextInterruptibility: "busy",
+      nextAt: at(18, 30).toISOString(),
+      nextNote: "Text me",
+      routines: { weekday: [{ ...block("a", "Working", "17:00", "18:30"), note: "Door closed" }], weekend: [] },
+    });
+    assert.equal(displayedStatus(busy, now).note, "Back soon");
+    const next = upcomingChange(busy, now);
+    assert.equal(next?.message, "Driving");
+    assert.equal(next?.note, "Text me");
     assert.equal(displayedStatus(person(), now).note, "");
   });
 });
