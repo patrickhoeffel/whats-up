@@ -599,58 +599,14 @@ select:focus-visible {
 .field input, .field textarea { text-transform: none; letter-spacing: 0; font-weight: 600; font-size: 16px; min-height: 44px; color: #1c1917; caret-color: #1c1917; }
 .field.grow { flex: 1; min-width: 0; }
 
-.status-pair {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  column-gap: 10px;
-  row-gap: 8px;
-}
-/* Now and Next are separate cards, so they never run together when stacked. */
-.status-col {
-  display: grid;
-  grid-template-rows: subgrid;
-  /* Label, presets, status, note, availability, times, and Clear on Next. */
-  grid-row: span 7;
-  min-width: 0;
-  align-items: start;
-  padding: 10px 12px 12px;
-  border: 1px solid #d6d3d1;
-  border-radius: 14px;
-  background: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-}
-
-/* Each card's NOW or NEXT sits in a colored header banner across the top of the card. */
-.status-col > .section-label {
-  margin: -10px -12px 4px;
-  padding: 8px 12px;
-  border-radius: 13px 13px 0 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--accent, #3ea2b1) 35%, #e7e5e4);
-  background: color-mix(in srgb, var(--accent, #3ea2b1) 22%, #fff);
-  color: #1c1917;
-  font-size: 13px;
-}
-.status-col .chips { gap: 4px; margin-top: 0; }
-.status-col .chip { padding: 6px 8px; font-size: 13px; }
 .preset-adder { display: contents; }
-.status-col .new-preset,
 .chips .new-preset { flex: 1 0 100%; }
-.status-col .picks,
 .status-fields .picks { margin-top: 0; }
 .status-fields { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.status-col .btn.ghost,
 .status-edit .btn.ghost { width: 100%; }
 
-/* On a phone, Next goes under Now instead of beside it. */
-@media (max-width: 600px) {
-  .status-pair { grid-template-columns: minmax(0, 1fr); row-gap: 18px; }
-  .status-col { display: flex; flex-direction: column; align-items: stretch; gap: 8px; grid-row: auto; }
-}
-
 @media (max-width: 520px) {
-  .status-col .picks,
   .status-fields .picks { grid-template-columns: 1fr; }
-  .status-col .pick,
   .status-fields .pick {
     flex-direction: row;
     justify-content: flex-start;
@@ -796,6 +752,10 @@ select:focus-visible {
   color: #78716c;
 }
 
+
+/* My day leads Setup, so a rule sets it apart from the settings under it. */
+.my-day { padding-bottom: 14px; margin-bottom: 12px; border-bottom: 1px solid var(--line); }
+.my-day > .section-label { margin-bottom: 8px; color: #1c1917; font-size: 13px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 

@@ -915,30 +915,16 @@ function peekBar(
 
 function panelHtml(person: Person, now: Date): string {
   const hour12 = effectiveHour12();
-  const display = displayedStatus(person, now);
   const accent = safeColor(person.background.color);
-  return `<div class="panel" role="dialog" aria-modal="true" aria-label="Status" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
+  return `<div class="panel" role="dialog" aria-modal="true" aria-label="Setup" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
     <div class="dialog-bar">
-      <span class="section-label">Status</span>
+      <span class="section-label">Setup</span>
       ${closeButton("collapse")}
     </div>
-    ${
-      display.source === "calendar"
-        ? `<p class="note">The bar is showing “${esc(display.message)}” from the calendar until that event ends.</p>`
-        : display.source === "block"
-          ? `<p class="note">The bar is showing “${esc(display.message)}” from your day until that block ends.</p>`
-          : ""
-    }
-    <div class="status-pair">
-      <section class="status-col" data-side="now">
-        <h3 class="section-label">Now</h3>
-        ${statusFields(person, "now", "apply-preset")}
-      </section>
-      <section class="status-col" data-side="next">
-        <h3 class="section-label">Next</h3>
-        ${statusFields(person, "next", "apply-next-preset")}
-      </section>
-    </div>
+    <section class="my-day">
+      <h3 class="section-label">My day</h3>
+      ${dayHtml(person, now, hour12)}
+    </section>
     ${statusEditorHint()}
     <label class="check"><input data-field="show-next" type="checkbox" ${person.showNext !== false ? "checked" : ""}> <span>Show Next on my bar</span></label>
     <h3 class="section-label">Name on the bar</h3>
@@ -958,10 +944,6 @@ function panelHtml(person: Person, now: Date): string {
             `<label class="check"><input data-field="share" data-share="${esc(other.id)}" type="checkbox" ${person.hiddenFrom.includes(other.id) ? "" : "checked"}> <span>${esc(other.name)}</span></label>`,
         )
         .join("")}
-    </details>
-    <details class="fold" ${foldOpen("day")}>
-      <summary>My day</summary>
-      ${dayHtml(person, now, hour12)}
     </details>
     <details class="fold" ${foldOpen("calendar")}>
       <summary>Calendar</summary>
@@ -998,19 +980,27 @@ function statusEditorHint(): string {
 }
 
 /**
- * Presets, status, availability, start time, and Clear. Shared by the full editor, both popups, and other people's panels.
+ * Presets, status, availability, start time, and Clear. Shared by both popups and other people's panels.
  * Other people may only set the words and the availability, so `own` false leaves out the rest.
  */
 function statusFields(person: Person, side: "now" | "next", presetAction: string, own = true): string {
   const next = side === "next";
   // Now starts from what the bar shows, which may be a block or the default rather than a status set by hand.
   const shown = displayedStatus(person, new Date());
-  const message = next ? (person.nextMessage ?? "") : shown.message.trim();
-  const interrupt = next ? (person.nextInterruptibility ?? "available") : shown.interruptibility;
-  const current = next ? (person.nextMessage ? { message: person.nextMessage, interruptibility: interrupt } : null) : { message, interruptibility: interrupt };
-  const timeValue = next ? (quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt)) : nowStartValue(shown.since?.toISOString() ?? null);
-  const endValue = next ? nextEndValue(person) : nowEndValue(person, shown);
-  const note = next ? (person.nextNote ?? "") : shown.note;
+  // With nothing planned, Next starts from what the board shows next, the same way Now starts from what the bar shows.
+  const coming = next && !person.nextMessage ? upcomingChange(person, new Date()) : null;
+  const comingEnd = coming ? upcomingChange(person, coming.at) : null;
+  const clockOf = (at: Date) => quarterClock(nextTimeValue(at.toISOString())) ?? "";
+  const message = next ? (person.nextMessage ?? coming?.message ?? "") : shown.message.trim();
+  const interrupt = next ? (person.nextInterruptibility ?? coming?.interruptibility ?? "available") : shown.interruptibility;
+  const current = next ? (message ? { message, interruptibility: interrupt } : null) : { message, interruptibility: interrupt };
+  const timeValue = next
+    ? coming
+      ? clockOf(coming.at)
+      : (quarterClock(nextTimeValue(person.nextAt)) ?? nextTimeValue(person.nextAt))
+    : nowStartValue(shown.since?.toISOString() ?? null);
+  const endValue = next ? (coming ? (comingEnd ? clockOf(comingEnd.at) : "") : nextEndValue(person)) : nowEndValue(person, shown);
+  const note = next ? (coming ? coming.note : (person.nextNote ?? "")) : shown.note;
   return `<div class="chips">
       ${presetChoices(person, presetAction, current)}
       ${own ? presetAdder() : ""}
@@ -1037,7 +1027,7 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
       <label class="field">Ends at
         <input data-field="${next ? "next-end" : "now-end"}" type="time" step="900" data-saved="${esc(endValue)}" value="${esc(endValue)}">
       </label>
-      ${next ? nextWhenHint(person) : ""}
+      ${next ? (coming ? `<p class="hint next-when">This is what your day has next. Change anything here to plan your own Next.</p>` : nextWhenHint(person)) : ""}
     </div>`
         : ""
     }
@@ -1368,8 +1358,9 @@ function writeNext(
   ) {
     return;
   }
-  // A typed end goes with Next. An untouched end keeps following the day.
-  const nextEndsAt = (endChanged || latest.nextEndsAt) && endClock ? endAfter(endClock, Date.parse(nextAt)) : null;
+  // A typed end goes with Next. An untouched end keeps following the day,
+  // except on a Next filled in from the day, which keeps the end it showed so it covers its whole block.
+  const nextEndsAt = (endChanged || latest.nextEndsAt || !latest.nextMessage) && endClock ? endAfter(endClock, Date.parse(nextAt)) : null;
   if (endField) endField.dataset.saved = endClock;
   if (noteField) noteField.dataset.saved = note;
   savePatch(
@@ -1490,7 +1481,7 @@ function addPresetFromInput(input: HTMLInputElement, renderAfter = true): void {
     return;
   }
   input.dataset.adding = "1";
-  const column = input.closest<HTMLElement>(".status-col");
+  const column = input.closest<HTMLElement>("[data-side]");
   const interruptibility =
     (column?.dataset.side === "next" ? selectedInterrupt(column, "choose-next-interrupt") : null) ??
     (column?.dataset.side === "now" ? selectedInterrupt(column, "choose-now-interrupt") : null) ??
@@ -2173,13 +2164,6 @@ function onClick(event: MouseEvent): void {
       button.setAttribute("aria-checked", on ? "true" : "false");
     });
     persistDialogEdits(false);
-    return;
-  }
-  if (action === "apply-next-preset") {
-    const choice = choiceFromChip(person, target);
-    if (!choice) return;
-    const time = target.closest(".status-col")?.querySelector<HTMLInputElement>('[data-field="next-time"]')?.value ?? nextTimeValue(person.nextAt);
-    saveNextStatus(person, choice.message, choice.interruptibility, time, noteBeside(target));
     return;
   }
   if (action === "start-add-preset") {
