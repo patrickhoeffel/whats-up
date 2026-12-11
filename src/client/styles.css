@@ -609,7 +609,8 @@ select:focus-visible {
 .status-col {
   display: grid;
   grid-template-rows: subgrid;
-  grid-row: span 6;
+  /* Label, presets, status, note, availability, times, and Clear on Next. */
+  grid-row: span 7;
   min-width: 0;
   align-items: start;
   padding: 10px 12px 12px;

@@ -1018,9 +1018,6 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
     <label class="field">Status
       <input data-field="${next ? "next-message" : "message"}" type="text" maxlength="140" data-saved="${esc(message)}" data-saved-interrupt="${interrupt}" value="${esc(message)}" placeholder="${next ? "What comes next?" : "What are you doing?"}">
     </label>
-    <div class="picks">
-      ${interruptPicksInner(next ? "choose-next-interrupt" : "choose-now-interrupt", interrupt)}
-    </div>
     ${
       own
         ? `<label class="field">Note
@@ -1028,6 +1025,9 @@ function statusFields(person: Person, side: "now" | "next", presetAction: string
     </label>`
         : ""
     }
+    <div class="picks">
+      ${interruptPicksInner(next ? "choose-next-interrupt" : "choose-now-interrupt", interrupt)}
+    </div>
     ${
       own
         ? `<div class="times">
@@ -1985,16 +1985,16 @@ function editRow(person: Person, id: string, list: DayList): string {
 
 function blockFields(title: string, start: string, end: string, interruptibility: Interruptibility, note: string): string {
   return `<input name="title" type="text" maxlength="140" value="${esc(title)}" placeholder="What's happening" autocomplete="off" aria-label="What's happening">
+    <label class="field">Note
+      <input name="note" type="text" maxlength="${MAX_NOTE}" value="${esc(note)}" placeholder="Optional. Shown at the bottom of your bar" autocomplete="off">
+    </label>
     <div class="times">
       <label class="field">Starts <input name="start" data-field="block-time" type="time" step="900" value="${esc(quarterClock(start) ?? start)}" required></label>
       <label class="field">Ends <input name="end" data-field="block-time" type="time" step="900" value="${esc(quarterClock(end) ?? end)}" required></label>
     </div>
     <select name="interrupt" aria-label="Availability">${INTERRUPT_ORDER.map(
       (key) => `<option value="${key}"${key === interruptibility ? " selected" : ""}>${esc(INTERRUPT[key].label)}</option>`,
-    ).join("")}</select>
-    <label class="field">Note
-      <input name="note" type="text" maxlength="${MAX_NOTE}" value="${esc(note)}" placeholder="Optional. Shown at the bottom of your bar" autocomplete="off">
-    </label>`;
+    ).join("")}</select>`;
 }
 
 /** One form for all three lists. A preset fills it in. */
