@@ -604,6 +604,8 @@ select:focus-visible {
 .status-fields .picks { margin-top: 0; }
 .status-fields { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .status-edit .btn.ghost { width: 100%; }
+/* The calendar event a popup or day row is changing, which only takes a new availability. */
+.later-what { margin: 0; font-size: 18px; font-weight: 750; color: #1c1917; }
 
 @media (max-width: 520px) {
   .status-fields .picks { grid-template-columns: 1fr; }

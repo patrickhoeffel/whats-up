@@ -47,6 +47,8 @@ export type DisplayedStatus = {
   fromCalendar: boolean;
   /** When the bar started showing this. */
   since: Date | null;
+  /** The block or calendar event showing. Null for a status set by hand and for the default. */
+  span: Span | null;
 };
 
 export type SchedulePerson = Pick<Person, "events" | "routines" | "calendarPriority">;
@@ -194,7 +196,10 @@ export function scheduledSpans(person: SchedulePerson, now: Date): Span[] {
   for (let offset = -7; offset <= 1; offset += 1) {
     const day = localDay(now, offset);
     const ymd = localYmd(day);
+    // A block changed for this date alone stands in for its routine block.
+    const replaced = new Set(person.events.flatMap((event) => (event.source === "manual" && event.date === ymd && event.replaces ? [event.replaces] : [])));
     for (const block of person.routines[routineFor(day)]) {
+      if (replaced.has(block.id)) continue;
       pushTimed(spans, day, block.id, block.text, block.interruptibility, "routine", block.startTime, block.endTime, block.note);
     }
     for (const event of person.events) {
@@ -320,6 +325,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
       source: "status",
       fromCalendar: false,
       since: Number.isFinite(hand.setMs) ? new Date(hand.setMs) : null,
+      span: null,
     };
   }
   const span = scheduledAt(spans, person.calendarPriority, at);
@@ -331,6 +337,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
       source: span.kind === "calendar" ? "calendar" : "block",
       fromCalendar: span.kind === "calendar",
       since: new Date(span.startMs),
+      span,
     };
   }
   let since = hand.expiresMs !== null && hand.expiresMs <= at ? hand.expiresMs : hand.setMs;
@@ -345,6 +352,7 @@ function statusFrom(person: StatusPerson, spans: Span[], at: number): DisplayedS
     source: "default",
     fromCalendar: false,
     since: Number.isFinite(since) ? new Date(since) : null,
+    span: null,
   };
 }
 
@@ -419,6 +427,9 @@ export type Segment = {
   note: string;
   start: Date;
   end: Date | null;
+  /** Where it comes from, so it can be edited. */
+  source: DisplayedStatus["source"];
+  span: Span | null;
 };
 
 /**
@@ -453,7 +464,15 @@ export function timeline(person: StatusPerson, now: Date): { segments: Segment[]
       last.end = next === null ? null : new Date(next);
     } else {
       const start = segments.length === 0 && shown.since && shown.since.getTime() < t ? shown.since : at;
-      segments.push({ message: shown.message, interruptibility: shown.interruptibility, note: shown.note, start, end: next === null ? null : new Date(next) });
+      segments.push({
+        message: shown.message,
+        interruptibility: shown.interruptibility,
+        note: shown.note,
+        start,
+        end: next === null ? null : new Date(next),
+        source: shown.source,
+        span: shown.span,
+      });
     }
     if (next === null || next <= t) break;
     t = next;
