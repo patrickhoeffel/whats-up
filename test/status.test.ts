@@ -173,6 +173,19 @@ describe("status time and default", () => {
       pat.interruptibility = "dnd";
       pat.statusSetAt = "2026-12-08T15:00:00.000Z";
       pat.statusExpiresAt = "2099-01-01T00:00:00.000Z";
+      pat.events.push({
+        id: "gcal1",
+        title: "Budget",
+        allDay: false,
+        interruptibility: null,
+        source: "google",
+        date: null,
+        endDate: null,
+        startTime: null,
+        endTime: null,
+        start: "2099-01-01T15:00:00.000Z",
+        end: "2099-01-01T16:00:00.000Z",
+      });
     });
     const stamped = first.people.find((person) => person.id === "patrick");
     assert.equal(stamped?.statusSetAt, "2026-12-08T15:00:00.000Z");
@@ -260,6 +273,14 @@ describe("status time and default", () => {
       assert.equal((await notesOf(await patch({ nextMessage: "Dentist", nextInterruptibility: "busy", nextAt: "2099-01-01T17:00:00.000Z" })))?.nextNote, "");
       assert.equal((await notesOf(await patch({ nextMessage: null })))?.nextNote, "");
       assert.equal((await patch({ statusNote: 5 })).status, 400);
+
+      type Events = { people: Array<{ id: string; events: Array<{ id: string; interruptibility: string | null }> }> };
+      const picked = ((await (await patch({ calendarAvailability: { id: "gcal1", interruptibility: "available" } })).json()) as Events).people.find(
+        (person) => person.id === "patrick",
+      );
+      assert.equal(picked?.events.find((event) => event.id === "gcal1")?.interruptibility, "available");
+      assert.equal((await patch({ calendarAvailability: { id: "gcal1", interruptibility: "sleepy" } })).status, 400);
+      assert.equal((await patch({ calendarAvailability: { id: "nope", interruptibility: "busy" } })).status, 404);
     } finally {
       await new Promise<void>((resolve, reject) => app.server.close((error) => (error ? reject(error) : resolve())));
       fs.rmSync(dir, { recursive: true, force: true });

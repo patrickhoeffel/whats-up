@@ -50,6 +50,7 @@ export type CalendarPriority = "calendar" | "blocks";
  * A one-off block on someone's day.
  * Manual blocks are a household member's plan for `date` only (startTime/endTime).
  * Google blocks are instants from that person's calendar, or all-day dates.
+ * A Google block's availability is null until the person picks one, and then busy is no longer assumed.
  */
 export type DayEvent = {
   id: string;
@@ -65,6 +66,8 @@ export type DayEvent = {
   end: string | null;
   /** A note on a manual block, shown at the bottom of the bar. Calendar events have none. */
   note?: string;
+  /** On a manual block: the routine block it stands in for on its date. That routine block does not play that day. */
+  replaces?: string;
 };
 
 export type Person = {

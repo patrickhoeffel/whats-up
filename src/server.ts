@@ -23,6 +23,7 @@ import {
   cleanText,
   createStore,
   eventField,
+  keepCalendarChoices,
   hiddenFromField,
   routinesField,
   jpegBytesFromDataUrl,
@@ -326,6 +327,16 @@ function applyPatch(person: StoredPerson, body: unknown): void {
       return preset;
     });
   }
+  if ("calendarAvailability" in patch) {
+    const choice = patch.calendarAvailability as { id?: unknown; interruptibility?: unknown } | null;
+    const value = choice?.interruptibility;
+    if (!choice || typeof choice !== "object" || (value !== "available" && value !== "busy" && value !== "dnd")) {
+      throw new HttpError(400, "Calendar availability is invalid");
+    }
+    const event = person.events.find((item) => item.source === "google" && !item.allDay && item.id === choice.id);
+    if (!event) throw new HttpError(404, "That calendar event is gone. Refresh and try again.");
+    event.interruptibility = value;
+  }
   if ("events" in patch) {
     if (!Array.isArray(patch.events)) throw new HttpError(400, "Events are invalid");
     const incoming: DayEvent[] = [];
@@ -513,7 +524,7 @@ async function refreshPerson(store: Store, id: string) {
       const person = mustPerson(data, id);
       if (person.calendarUrl !== url) return;
       const kept = person.events.filter((event) => event.source !== "google");
-      person.events = [...kept, ...googleEvents].slice(0, 80);
+      person.events = [...kept, ...keepCalendarChoices(person.events, googleEvents)].slice(0, 80);
       person.calendarError = null;
       person.calendarLoadedAt = new Date().toISOString();
     });
@@ -536,7 +547,7 @@ async function refreshGoogleCalendar(store: Store, id: string) {
     return await store.update((data) => {
       const person = mustPerson(data, id);
       const kept = person.events.filter((event) => event.source !== "google");
-      person.events = [...kept, ...events].slice(0, 80);
+      person.events = [...kept, ...keepCalendarChoices(person.events, events)].slice(0, 80);
       person.calendarError = null;
       person.calendarLoadedAt = new Date().toISOString();
     });

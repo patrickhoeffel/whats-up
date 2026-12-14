@@ -781,6 +781,7 @@ export function eventField(value: unknown, allowGoogle: boolean): DayEvent | nul
   // An end before the start means the block ends the next day.
   if (startTime && endTime && endTime === startTime && !event.allDay) return null;
   const note = event.source === "manual" ? cleanText(event.note, MAX_NOTE) : "";
+  const replaces = event.source === "manual" && typeof event.replaces === "string" && ID_RE.test(event.replaces) ? event.replaces : null;
   return {
     id: event.id,
     title,
@@ -794,7 +795,24 @@ export function eventField(value: unknown, allowGoogle: boolean): DayEvent | nul
     start,
     end,
     ...(note ? { note } : {}),
+    ...(replaces ? { replaces } : {}),
   };
+}
+
+/**
+ * Fresh calendar events keep the availability the person picked on the same event before.
+ * The same event is the same title, start, and end, since calendar ids are not stable between loads.
+ */
+export function keepCalendarChoices(before: DayEvent[], fresh: DayEvent[]): DayEvent[] {
+  const key = (event: DayEvent) => `${event.title}|${event.start}|${event.end}`;
+  const picked = new Map<string, Person["interruptibility"]>();
+  for (const event of before) {
+    if (event.source === "google" && !event.allDay && event.interruptibility) picked.set(key(event), event.interruptibility);
+  }
+  return fresh.map((event) => {
+    const interruptibility = event.source === "google" && !event.allDay ? picked.get(key(event)) : undefined;
+    return interruptibility ? { ...event, interruptibility } : event;
+  });
 }
 
 function interruptField(value: unknown): Person["interruptibility"] | null {

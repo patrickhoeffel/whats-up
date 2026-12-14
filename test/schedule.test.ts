@@ -162,6 +162,31 @@ describe("a day of blocks", () => {
     assert.equal(displayedStatus(withDentist, at(14, 30, 9)).message, "Working");
   });
 
+  it("lets a block changed for one date stand in for its routine block on that date only", () => {
+    const changed = { ...oneOff("x", "Working from home", "10:00", "16:00"), interruptibility: "available" as const, replaces: "w" };
+    const shifted = { ...workday, events: [changed] };
+    assert.equal(displayedStatus(shifted, at(9, 30)).message, "Open");
+    assert.equal(displayedStatus(shifted, at(12)).message, "Working from home");
+    assert.equal(displayedStatus(shifted, at(16, 30)).message, "Open");
+    assert.equal(displayedStatus(shifted, at(12, 0, 9)).message, "Working");
+    assert.deepEqual(
+      dayPlan(shifted, at(12)).flatMap((row) => (row.kind === "block" ? [row.span.title] : [])),
+      ["Working from home", "Dinner"],
+    );
+  });
+
+  it("says which block or calendar event each part of the day comes from", () => {
+    const busy = { ...workday, events: [calendar("g", "Budget", at(20), at(21))] };
+    const { segments, current } = timeline(busy, now);
+    const ahead = segments.slice(current, current + 4).map((segment) => [segment.message, segment.source, segment.span?.id ?? null]);
+    assert.deepEqual(ahead, [
+      ["Open", "default", null],
+      ["Dinner", "block", "d"],
+      ["Open", "default", null],
+      ["Budget", "calendar", "g"],
+    ]);
+  });
+
   it("shows the block that started later where two overlap, then returns to the earlier one", () => {
     const overlapping = person({ routines: { weekday: [block("a", "Project", "09:00", "12:00"), block("b", "Standup", "10:00", "10:30")], weekend: [] } });
     assert.equal(displayedStatus(overlapping, at(9, 30)).message, "Project");

@@ -13,7 +13,7 @@ import {
   timeline,
   upcomingChange,
 } from "../schedule.ts";
-import type { DayRow, DisplayedStatus, Segment } from "../schedule.ts";
+import type { DayRow, DisplayedStatus, Segment, Span } from "../schedule.ts";
 import { normalizeStatusText } from "../status.ts";
 import { INTERRUPT_ORDER, MAX_NOTE, MAX_PRESETS } from "../types.ts";
 import type { Background, Block, DayEvent, Household, Interruptibility, Person } from "../types.ts";
@@ -109,7 +109,25 @@ let dragPointer: number | null = null;
 let statusEditId: string | null = null;
 /** Whose small Availability menu is open, from tapping the icon on their bar. */
 let availabilityId: string | null = null;
-let statusEditTarget: "now" | "next" = "now";
+let statusEditTarget: "now" | "next" | "later" = "now";
+/**
+ * What the Later popup edits: one of the day's blocks, a calendar event, or open time.
+ * A routine block or open time becomes a block for that date alone once it changes; this then points at that block.
+ */
+type LaterTarget = {
+  kind: Span["kind"] | "default";
+  /** The block, one-day block, or calendar event. Null for open time. */
+  id: string | null;
+  date: string;
+  start: string;
+  end: string;
+  message: string;
+  interruptibility: Interruptibility;
+  note: string;
+  /** When it starts, to land the bar back on it after the popup closes. */
+  at: number;
+};
+let laterTarget: LaterTarget | null = null;
 let holdWantsNext = false;
 let holdTimer = 0;
 let holdPointer: number | null = null;
@@ -289,12 +307,13 @@ function onPointerDown(event: PointerEvent): void {
 }
 
 /** The quick Set Now or Set Next popup on a bar, closing whatever else was open. */
-function openQuickSet(personId: string, side: "now" | "next"): void {
+function openQuickSet(personId: string, side: "now" | "next" | "later"): void {
   persistDialogEdits(true);
   persistPendingCreates();
   flushDebounce();
   statusEditId = personId;
   statusEditTarget = side;
+  laterTarget = null;
   availabilityId = null;
   expandedId = null;
   editingPresets = false;
@@ -312,14 +331,67 @@ function shiftPeek(personId: string, dir: 1 | -1): void {
   if (offset === 0) peek.delete(personId);
   else peek.set(personId, offset);
   slideFrom = { id: personId, dir };
+  armPeekTimer();
+  render();
+  slideFrom = null;
+}
+
+function armPeekTimer(): void {
   window.clearTimeout(peekTimer);
   peekTimer = window.setTimeout(() => {
     if (peek.size === 0) return;
     peek.clear();
     if (!shouldDeferRender() && !expandedId && !statusEditId && !availabilityId) render();
   }, 20_000);
+}
+
+/** The Later popup for one item on a swiped bar, closing whatever else was open. */
+function openLaterEdit(person: Person, segment: Segment): void {
+  const target = laterTargetOf(segment);
+  if (!target) return;
+  openQuickSet(person.id, "later");
+  laterTarget = target;
   render();
-  slideFrom = null;
+}
+
+function laterTargetOf(segment: Segment): LaterTarget | null {
+  const clock = (ms: number) => quarterClock(nextTimeValue(new Date(ms).toISOString())) ?? "";
+  const span = segment.span;
+  if (span && (segment.source === "block" || segment.source === "calendar")) {
+    return {
+      kind: span.kind,
+      id: span.id,
+      date: localYmd(new Date(span.startMs)),
+      start: clock(span.startMs),
+      end: clock(span.endMs),
+      message: span.title,
+      interruptibility: span.interruptibility,
+      note: span.note,
+      at: span.startMs,
+    };
+  }
+  if (segment.source !== "default") return null;
+  const startMs = segment.start.getTime();
+  return {
+    kind: "default",
+    id: null,
+    date: localYmd(segment.start),
+    start: clock(startMs),
+    end: clock(segment.end?.getTime() ?? startMs + 60 * 60_000),
+    message: segment.message.trim(),
+    interruptibility: segment.interruptibility,
+    note: "",
+    at: startMs,
+  };
+}
+
+/** After a Later edit, the bar stays swiped to that item. */
+function peekAt(person: Person, at: number): void {
+  const { segments, current } = timeline(person, new Date());
+  const index = segments.findIndex((segment) => segment.start.getTime() <= at && (segment.end === null || at < segment.end.getTime()));
+  if (index < 0 || index === current) peek.delete(person.id);
+  else peek.set(person.id, index - current);
+  armPeekTimer();
 }
 
 function armPull(event: PointerEvent): void {
@@ -806,7 +878,7 @@ function personBar(person: Person): string {
   if (offset !== 0) {
     const { segments, current } = timeline(person, now);
     const primary = segments[current + offset];
-    if (primary) return peekBar(person, painted, ink, nameRail, showNext, primary, segments[current + offset + 1] ?? null, now, hour12);
+    if (primary) return peekBar(person, painted, ink, nameRail, showNext, primary, segments[current + offset + 1] ?? null, now, hour12, quick);
   }
   const nowFace = `<button class="now" type="button" data-action="${quick ? "quick-now" : "toggle"}" aria-label="${esc(person.name)} now: ${esc(message || "No status")}, ${esc(INTERRUPT[display.interruptibility].label)}${since ? `, ${since}` : ""}${display.note ? `. ${esc(display.note)}` : ""}. ${quick ? "Set Now" : "Show the day"}">
             ${showNext ? `<span class="kicker">Now</span>` : ""}
@@ -866,7 +938,7 @@ function cardNote(note: string | undefined): string {
 
 /**
  * A bar swiped away from now: the item it landed on, and the one after it on the Next side.
- * Tapping either side returns to now.
+ * On your own bar, tapping something later edits it and tapping Now sets it. Anything else returns to now.
  */
 function peekBar(
   person: Person,
@@ -878,6 +950,7 @@ function peekBar(
   secondary: Segment | null,
   now: Date,
   hour12: boolean,
+  quick: boolean,
 ): string {
   const label = (segment: Segment) =>
     segment.end && segment.end.getTime() <= now.getTime() ? "Earlier" : segment.start.getTime() <= now.getTime() ? "Now" : "Later";
@@ -885,7 +958,18 @@ function peekBar(
     segment.end ? timeRange(segment.start, segment.end, hour12) : label(segment) === "Later" ? formatAt(segment.start, hour12) : formatSince(segment.start.toISOString(), hour12);
   const describe = (segment: Segment) =>
     `${label(segment)}: ${segment.message || "No status"}, ${INTERRUPT[segment.interruptibility].label}, ${when(segment)}${segment.note ? `. ${segment.note}` : ""}`;
-  const face = `<button class="now" type="button" data-action="peek-reset" aria-label="${esc(person.name)} ${esc(describe(primary))}. Back to now">
+  // A planned Next later on opens Set Next. A block, calendar event, or open time opens Later.
+  const tap = (segment: Segment): { action: string; say: string } =>
+    !quick || label(segment) === "Earlier"
+      ? { action: "peek-reset", say: "Back to now" }
+      : label(segment) === "Now"
+        ? { action: "quick-now", say: "Set Now" }
+        : segment.source === "status"
+          ? { action: "quick-next", say: "Set Next" }
+          : { action: "edit-later", say: segment.source === "calendar" ? "Change availability" : "Edit" };
+  const primaryTap = tap(primary);
+  const secondaryTap = secondary ? tap(secondary) : { action: "peek-reset", say: "Back to now" };
+  const face = `<button class="now" type="button" data-action="${primaryTap.action}" data-at="${primary.start.getTime()}" aria-label="${esc(person.name)} ${esc(describe(primary))}. ${primaryTap.say}">
             <span class="kicker">${label(primary)}</span>
             <p class="message${primary.message ? "" : " empty"}">${esc(primary.message || "No status")}</p>
             <p class="when">${esc(when(primary))}</p>
@@ -896,7 +980,7 @@ function peekBar(
       <span class="word">${esc(INTERRUPT[primary.interruptibility].short)}</span>
     </div>`;
   const nextFace = showNext
-    ? `<button class="next" type="button" data-action="peek-reset" data-next-ink="${nextInkOf(painted)}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} ${esc(secondary ? describe(secondary) : "Nothing after this")}. Back to now">
+    ? `<button class="next" type="button" data-action="${secondaryTap.action}" data-at="${secondary?.start.getTime() ?? ""}" data-next-ink="${nextInkOf(painted)}" style="${nextStyle(painted)}" aria-label="${esc(person.name)} ${esc(secondary ? describe(secondary) : "Nothing after this")}. ${secondaryTap.say}">
             <span class="next-copy">
               <span class="kicker">${secondary ? label(secondary) : "Later"}</span>
               <p class="message${secondary ? "" : " empty"}">${esc(secondary ? secondary.message || "No status" : "Nothing after this")}</p>
@@ -1049,6 +1133,7 @@ function availabilityMenu(person: Person, display: DisplayedStatus): string {
 }
 
 function presetHoldPanel(person: Person): string {
+  if (statusEditTarget === "later" && laterTarget) return laterPanel(person, laterTarget);
   const nextMode = statusEditTarget === "next";
   const side = nextMode ? "next" : "now";
   const accent = safeColor(person.background.color);
@@ -1062,6 +1147,125 @@ function presetHoldPanel(person: Person): string {
     </div>
     ${statusEditorHint()}
   </div>`;
+}
+
+/** Edits one block later in the day, for that day only. A calendar event only takes a new availability. */
+function laterPanel(person: Person, target: LaterTarget): string {
+  const accent = safeColor(person.background.color);
+  const day = dayNameOf(target.date);
+  const body =
+    target.kind === "calendar"
+      ? `<p class="later-what">${esc(target.message)}</p>
+    <p class="hint">${esc(timeRange(clockOn(target.date, target.start), clockOn(target.date, target.end, target.start), effectiveHour12()))}. From your calendar, so its words and times change there. The availability you pick here stays with this event.</p>
+    <div class="picks" data-event="${esc(target.id ?? "")}">${interruptPicksInner("calendar-availability", target.interruptibility)}</div>`
+      : `<form class="status-fields" data-later>
+      <div class="chips">${presetChoices(person, "fill-later", { message: target.message, interruptibility: target.interruptibility })}</div>
+      <label class="field">Status
+        <input name="title" type="text" maxlength="140" value="${esc(target.message)}" placeholder="What's happening" autocomplete="off">
+      </label>
+      <label class="field">Note
+        <input name="note" type="text" maxlength="${MAX_NOTE}" value="${esc(target.note)}" placeholder="Optional. Shown at the bottom of your bar" autocomplete="off">
+      </label>
+      <div class="picks">${interruptPicksInner("choose-later-interrupt", target.interruptibility)}</div>
+      <div class="times">
+        <label class="field">Starts at <input name="start" data-field="block-time" type="time" step="900" value="${esc(target.start)}"></label>
+        <label class="field">Ends at <input name="end" data-field="block-time" type="time" step="900" value="${esc(target.end)}"></label>
+      </div>
+      <p class="hint">${
+        target.kind === "routine"
+          ? `Changes apply to ${esc(day)} only. Your ${routineFor(clockOn(target.date, target.start))} routine stays as it is.`
+          : target.kind === "default"
+            ? `Fills this open time on ${esc(day)} only.`
+            : `This block is on ${esc(day)} only.`
+      }</p>
+    </form>`;
+  return `<div class="status-edit" role="dialog" aria-modal="true" aria-label="Edit Later" data-edit-target="later" style="--accent:${accent};--accent-ink:${prefersDarkInk(accent) ? "#1a1714" : "#fff"}">
+    <div class="dialog-bar">
+      <p class="status-edit-title">Later</p>
+      ${closeButton("close-status-edit")}
+    </div>
+    ${body}
+    ${statusEditorHint()}
+  </div>`;
+}
+
+/** A wall-clock time on a date. With `after`, a time at or before it is on the next day. */
+function clockOn(date: string, clock: string, after?: string): Date {
+  const [y, m, d] = date.split("-").map(Number);
+  const minutes = parseHm(clock) ?? 0;
+  const next = after !== undefined && minutes <= (parseHm(after) ?? 0) ? 1 : 0;
+  return new Date(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + next, Math.floor(minutes / 60), minutes % 60);
+}
+
+/** "today", "tomorrow", or the weekday and date. */
+function dayNameOf(date: string): string {
+  const today = new Date();
+  if (date === localYmd(today)) return "today";
+  if (date === localYmd(new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1))) return "tomorrow";
+  return clockOn(date, "12:00").toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+}
+
+/**
+ * Saves the Later popup. A one-day block changes in place. A routine block or open time
+ * becomes a block for that date, which stands in for the routine block there.
+ */
+function persistLater(person: Person, root: HTMLElement, closing: boolean): void {
+  const target = laterTarget;
+  const form = root.querySelector<HTMLFormElement>("form[data-later]");
+  if (!target || !form || target.kind === "calendar") return;
+  const data = new FormData(form);
+  const title = String(data.get("title") || "").replace(/\s+/g, " ").trim().slice(0, 140);
+  const note = cleanNote(String(data.get("note") || ""));
+  const interruptibility = selectedInterrupt(form, "choose-later-interrupt") ?? target.interruptibility;
+  const start = quarterClock(String(data.get("start") || "")) ?? "";
+  const end = quarterClock(String(data.get("end") || "")) ?? "";
+  if (title === target.message && note === target.note && interruptibility === target.interruptibility && start === target.start && end === target.end) return;
+  if (!title || parseHm(start) === null || parseHm(end) === null || start === end) {
+    if (closing) showBanner(title ? "A block needs a start time and a different end time." : "A block needs words.");
+    return;
+  }
+  // Blocks for one date are done once that date has passed. Yesterday's may still be running past midnight.
+  const now = new Date();
+  const yesterday = localYmd(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  let events = nonGoogle(person).filter((item) => item.date !== null && item.date >= yesterday);
+  const fields = { title, interruptibility, startTime: start, endTime: end, allDay: false };
+  let id = target.id ?? "";
+  if (target.kind === "today") {
+    if (!events.some((item) => item.id === id)) return;
+    events = events.map((item) => (item.id === id ? withNote({ ...item, ...fields }, note) : item));
+  } else {
+    id = uid();
+    const added: DayEvent = {
+      id,
+      ...fields,
+      source: "manual",
+      date: target.date,
+      endDate: null,
+      start: null,
+      end: null,
+      ...(target.kind === "routine" && target.id ? { replaces: target.id } : {}),
+    };
+    events = [...events, withNote(added, note)];
+  }
+  laterTarget = { ...target, kind: "today", id, message: title, note, interruptibility, start, end, at: clockOn(target.date, start).getTime() };
+  savePatch(person.id, { events }, { events: mergeGoogle(person, events) }, false);
+}
+
+/** A calendar event's availability, kept on that event when the calendar loads again. */
+function setCalendarAvailability(person: Person, id: string, interruptibility: Interruptibility): void {
+  if (laterTarget?.id === id) laterTarget = { ...laterTarget, interruptibility };
+  const events = person.events.map((item) => (item.id === id && item.source === "google" ? { ...item, interruptibility } : item));
+  savePatch(person.id, { calendarAvailability: { id, interruptibility } }, { events });
+}
+
+/** A calendar event in the day list, open to change its availability. */
+function calendarEditRow(span: Span): string {
+  return `<div class="agenda-row editing" role="row"><div class="stack" role="cell">
+    <p class="later-what">${esc(span.title)}</p>
+    <p class="hint">From your calendar, so its words and times change there. The availability you pick here stays with this event.</p>
+    <div class="picks" data-event="${esc(span.id)}">${interruptPicksInner("calendar-availability", span.interruptibility)}</div>
+    <div class="actions"><button class="btn" type="button" data-action="close-edit">Done</button></div>
+  </div></div>`;
 }
 
 function sameStatusText(a: string, b: string): boolean {
@@ -1294,6 +1498,12 @@ function writeNow(
   }
   // Clearing the words hands the bar back to the day.
   if (!message && shown.source !== "status") return;
+  // Only the availability of a calendar event changed: the event takes it, and its words and times stay the calendar's.
+  if (shown.source === "calendar" && shown.span && !timeChanged && !endChanged && !noteChanged && message === shown.message.trim()) {
+    messageField.dataset.savedInterrupt = interrupt;
+    setCalendarAvailability(latest, shown.span.id, interrupt);
+    return;
+  }
   const statusSetAt = timeChanged && snapped ? nowTimeToIso(snapped, shown.since?.toISOString() ?? null) : null;
   // A typed end stays with the status while its words change. Blank goes back to the timer and the next block.
   const keepEnd = shown.source === "status" && latest.statusEndChosen && latest.statusExpiresAt;
@@ -1437,7 +1647,8 @@ function persistPanel(person: Person, root: HTMLElement, closing: boolean): void
 }
 
 function persistPopup(person: Person, root: HTMLElement, closing: boolean): void {
-  persistStatusSides(person, root, closing);
+  if (root.dataset.editTarget === "later") persistLater(person, root, closing);
+  else persistStatusSides(person, root, closing);
 }
 
 function persistDialogEdits(closing: boolean): void {
@@ -1501,7 +1712,11 @@ function dismissPopup(): void {
   if (!statusEditId) return;
   persistDialogEdits(true);
   flushDebounce();
+  const later = statusEditTarget === "later" ? laterTarget : null;
+  const person = state?.people.find((item) => item.id === statusEditId);
   statusEditId = null;
+  laterTarget = null;
+  if (later && person) peekAt(person, later.at);
   render();
 }
 
@@ -1890,20 +2105,26 @@ function blockRow(person: Person, row: BlockRow, hour12: boolean, list: DayList 
   const home: DayList | null =
     span.kind === "calendar" ? null : span.kind === "today" ? "today" : dated ? routineFor(new Date(span.startMs)) : list;
   if (list && home === list && !row.carried && editingEventId === span.id) return editRow(person, span.id, home);
+  if (list === "today" && span.kind === "calendar" && editingEventId === span.id) return calendarEditRow(span);
+  const changed = span.kind === "today" && person.events.some((item) => item.id === span.id && item.replaces);
   const pills = [
     now ? `<span class="pill now">Now</span>` : "",
     row.carried ? `<span class="pill">From yesterday</span>` : "",
     row.nextDay ? `<span class="pill">Ends next day</span>` : "",
     span.kind === "calendar" ? `<span class="pill calendar">Calendar</span>` : "",
     list === "today" && span.kind === "routine" ? `<span class="pill">${home === "weekend" ? "Weekends" : "Weekdays"}</span>` : "",
-    list === "today" && span.kind === "today" ? `<span class="pill">${dayOffset === 0 ? "Today only" : "This day only"}</span>` : "",
+    list === "today" && span.kind === "today"
+      ? `<span class="pill">${changed ? (dayOffset === 0 ? "Changed today" : "Changed this day") : dayOffset === 0 ? "Today only" : "This day only"}</span>`
+      : "",
     list && row.overlaps ? `<span class="pill overlap">Overlaps</span>` : "",
   ].join("");
   const key = `${span.id}@${span.startMs}`;
   const edit =
     list && home && !row.carried
       ? `<button class="btn ghost" type="button" data-action="edit-event" data-event="${esc(span.id)}" data-list="${home}" aria-label="Edit ${esc(span.title)}">Edit</button>`
-      : "";
+      : list === "today" && span.kind === "calendar"
+        ? `<button class="btn ghost" type="button" data-action="edit-event" data-event="${esc(span.id)}" data-list="today" aria-label="Change availability for ${esc(span.title)}">Edit</button>`
+        : "";
   const copy =
     list && !row.carried
       ? `<button class="btn ghost" type="button" data-action="copy-menu" data-key="${esc(key)}" aria-expanded="${copyingKey === key ? "true" : "false"}" aria-label="Copy ${esc(span.title)}">Copy</button>`
@@ -2156,7 +2377,7 @@ function onClick(event: MouseEvent): void {
     dismissPopup();
     return;
   }
-  if (action === "choose-edit-interrupt" || action === "choose-next-interrupt" || action === "choose-now-interrupt") {
+  if (action === "choose-edit-interrupt" || action === "choose-next-interrupt" || action === "choose-now-interrupt" || action === "choose-later-interrupt") {
     const group = target.closest(".picks");
     group?.querySelectorAll<HTMLElement>(`[data-action="${action}"]`).forEach((button) => {
       const on = button === target;
@@ -2201,6 +2422,40 @@ function onClick(event: MouseEvent): void {
     slideFrom = null;
     return;
   }
+  if (action === "edit-later") {
+    if (!canSetStatus(person)) return;
+    const at = Number(target.dataset.at);
+    const segment = timeline(person, new Date()).segments.find((item) => item.start.getTime() === at);
+    if (segment) openLaterEdit(person, segment);
+    return;
+  }
+  if (action === "fill-later") {
+    const choice = choiceFromChip(person, target);
+    const form = target.closest("form");
+    const title = form?.querySelector<HTMLInputElement>('input[name="title"]');
+    if (!choice || !form || !title) return;
+    title.value = choice.message;
+    form.querySelectorAll<HTMLElement>('[data-action="choose-later-interrupt"]').forEach((button) => {
+      const on = button.dataset.value === choice.interruptibility;
+      button.setAttribute("aria-pressed", on ? "true" : "false");
+      button.setAttribute("aria-checked", on ? "true" : "false");
+    });
+    form.querySelectorAll(".chip").forEach((chip) => chip.classList.toggle("active", chip === target));
+    persistDialogEdits(false);
+    return;
+  }
+  if (action === "calendar-availability") {
+    const id = target.closest<HTMLElement>("[data-event]")?.dataset.event;
+    const value = target.dataset.value;
+    if (!id || (value !== "available" && value !== "busy" && value !== "dnd")) return;
+    setCalendarAvailability(person, id, value);
+    return;
+  }
+  if (action === "close-edit") {
+    editingEventId = null;
+    render();
+    return;
+  }
   if (action === "quick-now" || action === "quick-next") {
     if (!canSetStatus(person)) return;
     openQuickSet(person.id, action === "quick-next" ? "next" : "now");
@@ -2231,6 +2486,11 @@ function onClick(event: MouseEvent): void {
       return;
     }
     availabilityId = null;
+    // A calendar event keeps its words and times, and takes the new availability itself.
+    if (display.source === "calendar" && display.span) {
+      setCalendarAvailability(person, display.span.id, value);
+      return;
+    }
     // A typed end stays with the status when only its availability changes.
     const keepEnd = display.source === "status" && person.statusEndChosen && person.statusExpiresAt;
     savePatch(
@@ -2573,6 +2833,10 @@ function onSubmit(event: SubmitEvent): void {
   event.preventDefault();
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
+  if (form.dataset.later !== undefined) {
+    dismissPopup();
+    return;
+  }
   commitEventForm(form, "submit");
 }
 

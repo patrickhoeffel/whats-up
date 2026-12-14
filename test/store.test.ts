@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import { backgroundField, createStore, eventField, routinesField, selectStoreKind } from "../src/store.ts";
+import { backgroundField, createStore, eventField, keepCalendarChoices, routinesField, selectStoreKind } from "../src/store.ts";
+import type { DayEvent } from "../src/types.ts";
 
 const dirs: string[] = [];
 
@@ -116,6 +117,40 @@ describe("routines", () => {
     const base = { id: "e1", title: "Dentist", allDay: false, interruptibility: "busy", date: "2026-12-08", endDate: null, startTime: "09:00", endTime: "10:00", start: null, end: null };
     assert.equal(eventField({ ...base, source: "manual", note: "Bring the insurance card" }, false)?.note, "Bring the insurance card");
     assert.equal(eventField({ ...base, source: "google", note: "Copied from somewhere" }, true)?.note, undefined);
+  });
+
+  it("keeps which routine block a one-day block stands in for, only on a one-day block", () => {
+    const base = { id: "e1", title: "Dentist", allDay: false, interruptibility: "busy", date: "2026-12-08", endDate: null, startTime: "09:00", endTime: "10:00", start: null, end: null };
+    assert.equal(eventField({ ...base, source: "manual", replaces: "w1" }, false)?.replaces, "w1");
+    assert.equal(eventField({ ...base, source: "manual", replaces: "not an id!" }, false)?.replaces, undefined);
+    assert.equal(eventField({ ...base, source: "google", replaces: "w1" }, true)?.replaces, undefined);
+  });
+
+  it("keeps the availability picked for a calendar event when the calendar loads again", () => {
+    const event = (id: string, title: string, start: string, interruptibility: DayEvent["interruptibility"]): DayEvent => ({
+      id,
+      title,
+      allDay: false,
+      interruptibility,
+      source: "google",
+      date: null,
+      endDate: null,
+      startTime: null,
+      endTime: null,
+      start,
+      end: start.replace("T15", "T16"),
+    });
+    const before = [event("g1", "Budget", "2026-12-08T15:00:00.000Z", "available"), event("g2", "Standup", "2026-12-09T15:00:00.000Z", null)];
+    // Ids move when the calendar loads again, so the same title and times are the same event.
+    const fresh = [event("g7", "Budget", "2026-12-08T15:00:00.000Z", null), event("g8", "Budget", "2026-12-10T15:00:00.000Z", null), event("g9", "Standup", "2026-12-09T15:00:00.000Z", null)];
+    assert.deepEqual(
+      keepCalendarChoices(before, fresh).map((item) => [item.id, item.interruptibility]),
+      [
+        ["g7", "available"],
+        ["g8", null],
+        ["g9", null],
+      ],
+    );
   });
 
   it("rejects a block with no words, a bad time, no length, or a repeated id", () => {
