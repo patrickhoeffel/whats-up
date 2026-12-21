@@ -6,6 +6,13 @@ A portrait phone board for four people. Each bar shows a name down the left edge
 
 The banner shows the app's 9:00 clock icon, a large clock, and the version under it. The browser tab is named What's Up, and the page has a web app manifest, so a phone can add it to the home screen.
 
+<p>
+  <img src="docs/screenshots/board.png" alt="The board on a phone, with a bar each for Pat, Sue, Jon, and Sam showing Now and Next" width="300">
+  <img src="docs/screenshots/set-now.png" alt="The Set Now popup open on Pat's bar, with presets, status, note, and availability" width="300">
+</p>
+
+The board, and Set Now open on your own bar. Both are a local run with the starter household and no Google sign-in.
+
 The bars start labeled Pat, Sue, Jon, and Sam. Patrick and Sue are the first two. Jon and Sam are the default side labels for the other two, and each person can change the name on their own bar. Those four people, their starter messages, and their starter backgrounds are created in code by `defaultHousehold()` in `src/store.ts` the first time a household file or Firestore database is empty. There is no separate config file. An existing household is not rewritten when those defaults change.
 
 ## Run
