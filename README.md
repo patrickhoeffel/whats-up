@@ -2,7 +2,9 @@
 
 A project to let others know whether or not I am available.
 
-A portrait phone board for four people. Each bar shows a name down the left edge, a background that person chose, what they are up to, and an icon for whether they can be interrupted. Tap a bar to see that person's day. Presets apply a message and an icon in one tap, and each person can edit their own.
+A portrait phone board for four people. Each bar shows a name down the left edge, a background that person chose, what they are up to, and an icon for whether they can be interrupted. Tap a bar to see that person's day. Presets apply a status and an icon in one tap, and each person can edit their own.
+
+The banner shows the app's 9:00 clock icon, a large clock, and the version under it. The browser tab is named What's Up, and the page has a web app manifest, so a phone can add it to the home screen.
 
 The bars start labeled Pat, Sue, Jon, and Sam. Patrick and Sue are the first two. Jon and Sam are the default side labels for the other two, and each person can change the name on their own bar. Those four people, their starter messages, and their starter backgrounds are created in code by `defaultHousehold()` in `src/store.ts` the first time a household file or Firestore database is empty. There is no separate config file. An existing household is not rewritten when those defaults change.
 
@@ -24,9 +26,11 @@ The server listens on `0.0.0.0` and `PORT` (default `8787`). A phone on the same
 TypeScript source is in `src/`. `npm run build` uses esbuild to write an uncommitted `dist/` folder:
 
 - `dist/server.js` — the API and the static file server
-- `dist/public/` — the built page, CSS, and client bundle
+- `dist/public/` — the built page, CSS, client bundle, the clock icon, the home-screen icons, and the web app manifest
 
 Production is a single process: `node dist/server.js`. It listens on `PORT` (Cloud Run sets this; local default is `8787`) and `HOST` (default `0.0.0.0`). The runtime dependency is `firebase-admin`, used only when Firestore is selected.
+
+The version is `1.0.` and a build number. A local run stays on `1.0.0`. On Cloud Run, each new revision claims the next build number once, from `household/release` in Firestore, so the first deploy shows `1.0.1`. Restarts and extra instances of the same revision keep their number. `/api/session` returns the version.
 
 ## Where shared data is stored
 
@@ -56,6 +60,18 @@ Now and Next each have **Starts at** and **Ends at**. Ends at is filled in with 
 
 Each bar is split side to side unless that person turns Next off on their own setup page. The choice is stored with them, and it starts on. Now, on the left, is the current status and when it started, with that availability shown beside it. Next, on the right, is a lighter tone of the same solid color, with a smaller availability mark for the upcoming change. Nothing scheduled has no availability mark. On your own bar, tap Now to set Now and tap Next to set Next, including when it starts and ends. Tap the availability icon for a small menu that changes only your availability. Tap your name for all of your settings. Tapping someone else's bar shows their status and their day. Swipe any bar left to step through what comes next today and tomorrow, or right to see what came earlier today. On your own bar, tap anything Later to change it in a **Later** popup: its words, note, availability, start, and end. The change is for that day only. A routine block changed this way stays as it is on every other day, and shows as Changed today in My day; delete that one-day block to bring the routine block back. Open time becomes a block of its own for that day. A planned Next opens Set Next, and Now opens Set Now. Tap something Earlier, or wait 20 seconds, to go back to now.
 
+### Presets and saving
+
+A preset is one string: the text on the button is the status it sets. Each person can keep up to 12. The plus at the end of a preset list opens a status field, and the preset is added when you leave that field. Only the preset that matches the current status and availability is filled in. Older records that stored a separate label and message are rewritten the next time the board is read, keeping the words that were on the button.
+
+There is no Save button. Typing, times, and availability are saved as you go. Escape, the X in the upper right, and a tap outside a dialog all close it and keep what was entered.
+
+### Photos
+
+A photo background is stored as a JPEG beside the person record, not inside it. The record only says a photo is stored, and signed-in viewers load it from `/api/people/{id}/background.jpg`.
+
+A photo from the phone is shrunk in the browser to at most 720 pixels on the long side before it is sent. A Google Photos pick is downloaded by the server at 640 pixels wide, then 320 if that does not work. A photo that still does not fit, or is not a JPEG, is not saved, and the page shows the reason.
+
 ### Sharing
 
 Each person's settings have a **Sharing** panel, closed until you open it. It lists everyone else with a checkbox, all checked to start. Uncheck someone and they no longer see your status, your day, or your presets: your bar on their board shows only your name, your color, and "Not shared with you". The server leaves that information out of what it sends them, so it is not just hidden on the page. Who you have unchecked is only sent to you. A local browser that has not chosen who it is still sees everyone. The choices are your own presets, plus your default status (for example "Open") first. Rename or delete any preset, including Asleep, and it stays that way. A Next you set is what the bar shows until that time; then it becomes Now the next time the board is opened or refreshed. If you have not set a Next, the Next side shows the soonest real change in the day: the next block or calendar event, or the return to an earlier block or to your default. Set Next then opens with that change already filled in (its words, availability, note, start, and end), so it matches the card. Closing it untouched saves nothing. Change anything and it becomes a Next of your own, keeping the end it showed so it covers the whole block. The time says "since 9:00 AM" on the same day and includes the date when the status was set on another day. Setup opens on My day. Now and Next are set from the bar, with a tap or a press and hold, not from setup. Below My day, setup keeps color, name, Show Next, and who can set your status in view. Calendar and Default status stay collapsed until you open them.
@@ -64,7 +80,7 @@ The time on a bar is when the current message or interruptibility was set, for e
 
 ### Local development
 
-With no Firebase credentials, the process writes `data/household.json` next to `dist/`. Override the path with `DATA_FILE`. That file is gitignored. Run one process so two writers do not overwrite it. Force this mode with `DATA_STORE=file`.
+With no Firebase credentials, the process writes `data/household.json` next to `dist/`. Override the path with `DATA_FILE`. That file is gitignored. Photos go in a `household.json.images/` folder beside it, one `{id}.jpg` per person. Run one process so two writers do not overwrite it. Force this mode with `DATA_STORE=file`.
 
 ### Cloud Firestore
 
@@ -75,7 +91,7 @@ The same record is stored in Cloud Firestore when any of these is true:
 - `GOOGLE_APPLICATION_CREDENTIALS` points at a key file outside the repo
 - The process is on Cloud Run (`K_SERVICE` is set), using the runtime service account
 
-Firestore keeps `household/meta` (a revision counter) and one `people/{id}` document per person, so a photo stays under Firestore's document size limit. The Cloud Run service account needs `roles/datastore.user` (Cloud Datastore User).
+Firestore keeps `household/meta` (a revision counter), one `people/{id}` document per person, and one `backgrounds/{id}` document for each stored photo, so a photo stays under Firestore's document size limit. `household/release` holds the build number given to each Cloud Run revision. The Cloud Run service account needs `roles/datastore.user` (Cloud Datastore User).
 
 Do not commit a service account key. `service-account*.json` and `*firebase-adminsdk*.json` are gitignored.
 
@@ -129,7 +145,7 @@ Scopes to add on the consent screen:
 
 Photos uses the [Google Photos Picker API](https://developers.google.com/photos/picker/guides/get-started-picker), not the Library API. Enable the Photos Picker API and the Google Calendar API. Gmail accounts need an external consent screen. Add the four Google accounts as test users until the app is verified. Calendar and Photos scopes may require Google verification before they work for accounts that are not test users.
 
-Set these where the process runs. On Cloud Run, the workflow reads them from GitHub if you add them. They are empty until you do.
+Set these where the process runs. On Cloud Run, the workflow reads them from GitHub. A deploy stops before it reaches Cloud Run if the OAuth client id, the OAuth client secret, or `SESSION_SECRET` is empty.
 
 | Name | Kind | What to put |
 | --- | --- | --- |
@@ -137,7 +153,7 @@ Set these where the process runs. On Cloud Run, the workflow reads them from Git
 | `GOOGLE_OAUTH_CLIENT_SECRET` | Secret | OAuth web client secret |
 | `SESSION_SECRET` | Secret | A long random string that signs the sign-in cookie |
 | `PUBLIC_BASE_URL` | Variable | The origin only, such as `https://<your-cloud-run-host>`, with no path. Must match the redirect URI host. |
-| `HOUSEHOLD_GOOGLE_ACCOUNTS` | Secret | Allowlist `personId:email` pairs, comma-separated. Required before the first sign-in can link someone. |
+| `HOUSEHOLD_GOOGLE_ACCOUNTS` | Secret | Allowlist `personId:email` pairs, comma-separated. Required before the first sign-in can link someone. The deploy requires one entry each for `patrick`, `sue`, `person-3`, and `person-4`, in that order. |
 
 Locally, export the same variables in the shell, or leave the OAuth pair unset and use the browser shortcut. Do not set `K_SERVICE` locally; that is what Cloud Run sets, and it hides the shortcut.
 
@@ -155,17 +171,18 @@ Open someone else's bar to change how their background looks on your board only.
 
 ## Cloud Run
 
-`.github/workflows/deploy.yml` builds and tests on every push to `main`. It deploys only when the repository variable `GCP_PROJECT_ID` is set. Until then the deploy job is skipped. Nothing in the workflow is a real project id or credential.
+`.github/workflows/deploy.yml` builds and tests on every push to `main`. It deploys only when the repository variable `GCP_PROJECT_ID` is set. Until then the deploy job is skipped. The deploy job runs in the `prod` environment. It uses that environment's `GCP_PROJECT_ID` secret as the project id, and the repository variable when the secret is empty. Nothing in the workflow is a real project id or credential.
 
-The container is the `Dockerfile` in this repo. Cloud Run injects `PORT`. The workflow also sets `DATA_STORE=firestore` and `GOOGLE_CLOUD_PROJECT` from `GCP_PROJECT_ID`.
+The container is the `Dockerfile` in this repo. Cloud Run injects `PORT`. The workflow also sets `DATA_STORE=firestore` and `GOOGLE_CLOUD_PROJECT` from the project id. It passes the environment variables to Cloud Run in a file, so the commas in `HOUSEHOLD_GOOGLE_ACCOUNTS` stay inside that one value. After the deploy it prints the revision, the URL, the version, and whether `/api/household` answers without a sign-in.
 
 Set these in the GitHub repository settings for `patrickhoeffel/whats-up`. Names are placeholders. Use your own project.
 
-Checkout on this repo failed with `fatal: couldn't find remote ref <sha>` because the repository uses SHA-256 Git object ids. `actions/checkout` fetches `github.sha` as a Git ref, and GitHub does not offer SHA-256 object ids that way. The workflow token already had Contents: read. That is not a Workflow permissions setting. The workflow now checks out `github.ref` (the branch) instead of the raw object id.
+This repository uses SHA-256 Git object ids. `actions/checkout` creates a SHA-1 repository, and its fetch then fails with `mismatched algorithms: client sha1; server sha256`. The workflow does not use `actions/checkout`. It runs `git init --object-format=sha256` and fetches the branch itself. It also sets no commit label on the Cloud Run revision, because a SHA-256 id is 64 characters and a label holds 63.
 
 | Name | Kind | What to put |
 | --- | --- | --- |
-| `GCP_PROJECT_ID` | Variable | Google Cloud project id |
+| `GCP_PROJECT_ID` | Variable | Google Cloud project id. It must be set for the deploy job to run. |
+| `GCP_PROJECT_ID` | Secret, `prod` environment | The same project id. Used in place of the variable when it is set. |
 | `GCP_REGION` | Variable | Cloud Run region, such as `us-central1`. If empty, the workflow uses `us-central1`. |
 | `GCP_SERVICE_NAME` | Variable | Cloud Run service name. If empty, the workflow uses `whats-up`. |
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | Secret | Workload Identity provider resource name |
